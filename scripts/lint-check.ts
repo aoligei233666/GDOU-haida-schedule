@@ -99,9 +99,14 @@ const altJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'altstore-source.json
 const nativeCorePkg = JSON.parse(
   fs.readFileSync(path.join(ROOT, 'modules', 'gdou-native-core', 'package.json'), 'utf8')
 );
+const nativeCoreGradle = fs.readFileSync(
+  path.join(ROOT, 'modules', 'gdou-native-core', 'android', 'build.gradle'),
+  'utf8'
+);
 const readmeText = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
 
 const ver = appJson.expo.version;
+const androidVersionCode = String(appJson.expo.android?.versionCode ?? '');
 if (pkgJson.version !== ver) {
   errors.push(`Version mismatch: package.json (${pkgJson.version}) != app.json (${ver})`);
 }
@@ -113,6 +118,13 @@ if (altJson.apps?.[0]?.version !== ver) {
 }
 if (nativeCorePkg.version !== ver) {
   errors.push(`Version mismatch: modules/gdou-native-core/package.json (${nativeCorePkg.version}) != app.json (${ver})`);
+}
+if (
+  !nativeCoreGradle.includes(`version = '${ver}'`) ||
+  !nativeCoreGradle.includes(`versionName "${ver}"`) ||
+  (androidVersionCode && !nativeCoreGradle.includes(`versionCode ${androidVersionCode}`))
+) {
+  errors.push(`Version mismatch: modules/gdou-native-core/android/build.gradle != app.json (${ver} / ${androidVersionCode})`);
 }
 if (!readmeText.includes(`v${ver}`) && !readmeText.includes(`(${ver})`)) {
   errors.push(`README.md does not reference current version v${ver}`);

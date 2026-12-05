@@ -2,6 +2,8 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   ScrollView,
@@ -11,6 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   createExamAlarms,
   openAppSystemSettings,
@@ -43,6 +46,7 @@ export const ExamsScreen: React.FC<Props> = ({
   onAlarmsAdded,
 }) => {
   const { colors, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [filter, setFilter] = useState<'upcoming' | 'all'>('all');
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -151,7 +155,7 @@ export const ExamsScreen: React.FC<Props> = ({
 
   const handleSingleExamCalendar = async (exam: ExamItem) => {
     try {
-      const res = await syncExamsToCalendar([exam]);
+      const res = await syncExamsToCalendar([exam], { replaceExisting: false });
       if (res.eventsCreated + res.eventsUpdated > 0) {
         Alert.alert(
           '已同步到日历',
@@ -254,10 +258,12 @@ export const ExamsScreen: React.FC<Props> = ({
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       {/* Header */}
       <View style={[styles.header, { backgroundColor: colors.oceanDeep }]}>
-        <View style={styles.headerRow}>
-          <View>
-            <Text style={styles.headerTitle}>考试查询</Text>
-            <Text style={styles.headerSub}>
+        <View style={[styles.headerRow, { gap: 8 }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              考试查询
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
               共 {exams.length} 场考试 · 待考 {upcomingCount} 场
             </Text>
           </View>
@@ -425,78 +431,101 @@ export const ExamsScreen: React.FC<Props> = ({
         animationType="slide"
         onRequestClose={() => setAddModalVisible(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>手动添加考试 / 测验</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="考试课程名称（如：概率论期中测验）"
-              placeholderTextColor={colors.textMuted}
-              value={courseName}
-              onChangeText={setCourseName}
-            />
-            <TextInput
-              style={styles.input}
-              placeholder="考试日期 YYYY-MM-DD（如：2026-12-28）"
-              placeholderTextColor={colors.textMuted}
-              value={dateText}
-              onChangeText={setDateText}
-            />
-            <View style={styles.row2}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => {
+              Keyboard.dismiss();
+              setAddModalVisible(false);
+            }}
+          />
+          <View style={[styles.modalCard, { marginBottom: Math.max(insets.bottom, 12) }]}>
+            <ScrollView
+              bounces={false}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={styles.modalTitle}>手动添加考试 / 测验</Text>
               <TextInput
-                style={[styles.input, { flex: 1 }]}
-                placeholder="开始 09:00"
+                style={styles.input}
+                placeholder="考试课程名称（如：概率论期中测验）"
                 placeholderTextColor={colors.textMuted}
-                value={startTimeText}
-                onChangeText={setStartTimeText}
+                value={courseName}
+                onChangeText={setCourseName}
               />
               <TextInput
-                style={[styles.input, { flex: 1 }]}
-                placeholder="结束 11:00"
+                style={styles.input}
+                placeholder="考试日期 YYYY-MM-DD（如：2026-12-28）"
                 placeholderTextColor={colors.textMuted}
-                value={endTimeText}
-                onChangeText={setEndTimeText}
+                value={dateText}
+                onChangeText={setDateText}
               />
-            </View>
-            <View style={styles.row2}>
+              <View style={styles.row2}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="开始 09:00"
+                  placeholderTextColor={colors.textMuted}
+                  value={startTimeText}
+                  onChangeText={setStartTimeText}
+                />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="结束 11:00"
+                  placeholderTextColor={colors.textMuted}
+                  value={endTimeText}
+                  onChangeText={setEndTimeText}
+                />
+              </View>
+              <View style={styles.row2}>
+                <TextInput
+                  style={[styles.input, { flex: 1.4 }]}
+                  placeholder="考场教室（如：钟海楼02018）"
+                  placeholderTextColor={colors.textMuted}
+                  value={location}
+                  onChangeText={setLocation}
+                />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="座位号（选填）"
+                  placeholderTextColor={colors.textMuted}
+                  value={seatNumber}
+                  onChangeText={setSeatNumber}
+                />
+              </View>
               <TextInput
-                style={[styles.input, { flex: 1.4 }]}
-                placeholder="考场教室（如：钟海楼02018）"
+                style={styles.input}
+                placeholder="性质（期末考试 / 期中 / 补考）"
                 placeholderTextColor={colors.textMuted}
-                value={location}
-                onChangeText={setLocation}
+                value={examType}
+                onChangeText={setExamType}
               />
-              <TextInput
-                style={[styles.input, { flex: 1 }]}
-                placeholder="座位号（选填）"
-                placeholderTextColor={colors.textMuted}
-                value={seatNumber}
-                onChangeText={setSeatNumber}
-              />
-            </View>
-            <TextInput
-              style={styles.input}
-              placeholder="性质（期末考试 / 期中 / 补考）"
-              placeholderTextColor={colors.textMuted}
-              value={examType}
-              onChangeText={setExamType}
-            />
-            <View style={styles.modalBtns}>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.modalCancel]}
-                onPress={() => setAddModalVisible(false)}
-              >
-                <Text style={styles.modalCancelText}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, styles.modalSave]}
-                onPress={handleSaveManualExam}
-              >
-                <Text style={styles.modalSaveText}>保存考试</Text>
-              </TouchableOpacity>
-            </View>
+              <View style={styles.modalBtns}>
+                <TouchableOpacity
+                  style={[styles.modalBtn, styles.modalCancel]}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setAddModalVisible(false);
+                  }}
+                >
+                  <Text style={styles.modalCancelText}>取消</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalBtn, styles.modalSave]}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    handleSaveManualExam();
+                  }}
+                >
+                  <Text style={styles.modalSaveText}>保存考试</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

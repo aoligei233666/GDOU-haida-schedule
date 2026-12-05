@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -16,13 +16,15 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   buildCoupleShareJsonFileContent,
   buildSamplePartnerSchedule,
   decodeCoupleSharePayload,
   encodeCoupleShareCode,
 } from '../services/coupleShareCodec';
-import { COLORS } from '../theme/colors';
+import { AppColorPalette } from '../theme/colors';
+import { useAppTheme } from '../theme/ThemeContext';
 import { AppSettings, CoupleScheduleProfile, CourseItem } from '../types/models';
 
 interface Props {
@@ -32,6 +34,7 @@ interface Props {
   settings: AppSettings;
   coupleSchedule: CoupleScheduleProfile | null;
   onClose: () => void;
+  onDismiss?: () => void;
   onSaveCoupleSchedule: (profile: CoupleScheduleProfile | null) => void;
   onUpdateSettings: (next: AppSettings) => void;
   onOpenPartnerEphemeralSync: (partnerNickname: string) => void;
@@ -44,10 +47,14 @@ export const CoupleScheduleModal: React.FC<Props> = ({
   settings,
   coupleSchedule,
   onClose,
+  onDismiss,
   onSaveCoupleSchedule,
   onUpdateSettings,
   onOpenPartnerEphemeralSync,
 }) => {
+  const { colors, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [myExportNickname, setMyExportNickname] = useState('我的课表');
   const [partnerNickname, setPartnerNickname] = useState(coupleSchedule?.partnerName || 'TA');
   const [pasteInput, setPasteInput] = useState('');
@@ -174,24 +181,34 @@ export const CoupleScheduleModal: React.FC<Props> = ({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+      onDismiss={onDismiss}
+    >
       <KeyboardAvoidingView
         style={styles.backdrop}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom + 12, 20) }]}>
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <View style={styles.heartCircle}>
-                <Ionicons name="heart" size={18} color="#EC4899" />
+                <Ionicons name="heart" size={18} color={isDark ? '#F472B6' : '#EC4899'} />
               </View>
-              <View>
-                <Text style={styles.title}>情侣课表 · 双人同屏</Text>
-                <Text style={styles.subtitle}>零服务器 · 零密码留存 · 支持口令互传或面对面代拉取</Text>
+              <View style={styles.headerTextWrap}>
+                <Text style={styles.title} numberOfLines={1}>
+                  情侣课表 · 双人同屏
+                </Text>
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  零服务器 · 零密码留存 · 支持口令互传或面对面代拉取
+                </Text>
               </View>
             </View>
             <TouchableOpacity onPress={onClose} hitSlop={10}>
-              <Ionicons name="close-circle" size={26} color={COLORS.textMuted} />
+              <Ionicons name="close-circle" size={26} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
 
@@ -202,9 +219,9 @@ export const CoupleScheduleModal: React.FC<Props> = ({
                 <Ionicons
                   name={coupleSchedule ? 'heart-circle' : 'sparkles-outline'}
                   size={22}
-                  color="#DB2777"
+                  color={isDark ? '#F472B6' : '#DB2777'}
                 />
-                <View style={{ flex: 1 }}>
+                <View style={styles.flexOne}>
                   <Text style={styles.statusTitle}>
                     {coupleSchedule
                       ? `已绑定「${coupleSchedule.partnerName}」的课表（共 ${coupleSchedule.courses.length} 门）`
@@ -225,12 +242,14 @@ export const CoupleScheduleModal: React.FC<Props> = ({
                   value={partnerNickname}
                   onChangeText={setPartnerNickname}
                   placeholder="例如：小海 / 宝宝 / TA"
-                  placeholderTextColor={COLORS.textMuted}
+                  placeholderTextColor={colors.textMuted}
                   maxLength={16}
                 />
                 {coupleSchedule && (
                   <TouchableOpacity style={styles.nickSaveBtn} onPress={handleSaveNicknameOnly}>
-                    <Text style={styles.nickSaveText}>改名</Text>
+                    <Text style={styles.nickSaveText} numberOfLines={1}>
+                      改名
+                    </Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -242,8 +261,19 @@ export const CoupleScheduleModal: React.FC<Props> = ({
                   onValueChange={(v) =>
                     onUpdateSettings({ ...settings, highlightCoupleFreeSlots: v })
                   }
-                  trackColor={{ false: '#CBD5E1', true: '#F9A8D4' }}
-                  thumbColor={settings.highlightCoupleFreeSlots !== false ? '#EC4899' : '#F8FAFC'}
+                  trackColor={{
+                    false: isDark ? '#334155' : '#CBD5E1',
+                    true: isDark ? '#9D174D' : '#F9A8D4',
+                  }}
+                  thumbColor={
+                    settings.highlightCoupleFreeSlots !== false
+                      ? isDark
+                        ? '#F472B6'
+                        : '#EC4899'
+                      : isDark
+                        ? '#94A3B8'
+                        : '#F8FAFC'
+                  }
                 />
               </View>
             </View>
@@ -255,12 +285,16 @@ export const CoupleScheduleModal: React.FC<Props> = ({
               <TouchableOpacity
                 style={styles.ephemeralPartnerBtn}
                 onPress={() => {
-                  onClose();
                   onOpenPartnerEphemeralSync(partnerNickname.trim() || 'TA');
                 }}
               >
-                <Ionicons name="shield-checkmark-outline" size={18} color={COLORS.white} />
-                <Text style={styles.ephemeralPartnerBtnText}>
+                <Ionicons name="shield-checkmark-outline" size={18} color={colors.white} />
+                <Text
+                  style={styles.ephemeralPartnerBtnText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
                   面对面登录海大教务无痕拉取 TA 课表（用完即删）
                 </Text>
               </TouchableOpacity>
@@ -272,26 +306,50 @@ export const CoupleScheduleModal: React.FC<Props> = ({
                 value={pasteInput}
                 onChangeText={setPasteInput}
                 placeholder="在此粘贴微信/QQ收到的 GDOU-COUPLE-V1:... 整段消息"
-                placeholderTextColor={COLORS.textMuted}
+                placeholderTextColor={colors.textMuted}
                 multiline
               />
 
               <View style={styles.btnRow}>
                 <TouchableOpacity style={styles.pinkPrimaryBtn} onPress={handleImportFromPaste}>
-                  <Ionicons name="clipboard-outline" size={16} color={COLORS.white} />
-                  <Text style={styles.pinkPrimaryBtnText}>粘贴口令绑定</Text>
+                  <Ionicons name="clipboard-outline" size={16} color={colors.white} />
+                  <Text
+                    style={styles.pinkPrimaryBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    粘贴口令绑定
+                  </Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity style={styles.pinkOutlineBtn} onPress={handlePickJsonFile}>
-                  <Ionicons name="document-text-outline" size={16} color="#DB2777" />
-                  <Text style={styles.pinkOutlineBtnText}>选择 .json 文件</Text>
+                  <Ionicons
+                    name="document-text-outline"
+                    size={16}
+                    color={isDark ? '#F9A8D4' : '#DB2777'}
+                  />
+                  <Text
+                    style={styles.pinkOutlineBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    选择 .json 文件
+                  </Text>
                 </TouchableOpacity>
               </View>
 
               {!coupleSchedule && (
                 <TouchableOpacity style={styles.sampleCoupleBtn} onPress={handleLoadSamplePartner}>
-                  <Ionicons name="sparkles-outline" size={15} color="#9D174D" />
-                  <Text style={styles.sampleCoupleText}>一键加载情侣示例课表预览效果</Text>
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={15}
+                    color={isDark ? '#FBCFE8' : '#9D174D'}
+                  />
+                  <Text style={styles.sampleCoupleText} numberOfLines={1}>
+                    一键加载情侣示例课表预览效果
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -306,20 +364,32 @@ export const CoupleScheduleModal: React.FC<Props> = ({
                   value={myExportNickname}
                   onChangeText={setMyExportNickname}
                   placeholder="例如：阿海"
-                  placeholderTextColor={COLORS.textMuted}
+                  placeholderTextColor={colors.textMuted}
                   maxLength={16}
                 />
               </View>
 
               <View style={styles.btnRow}>
                 <TouchableOpacity style={styles.oceanBtn} onPress={handleShareMyCodeViaChat}>
-                  <Ionicons name="paper-plane-outline" size={16} color={COLORS.white} />
-                  <Text style={styles.pinkPrimaryBtnText}>生成口令发微信/QQ</Text>
+                  <Ionicons name="paper-plane-outline" size={16} color={colors.white} />
+                  <Text
+                    style={styles.pinkPrimaryBtnText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    生成口令发微信/QQ
+                  </Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity style={styles.oceanOutlineBtn} onPress={handleExportJsonFile}>
-                  <Ionicons name="share-outline" size={16} color={COLORS.oceanPrimary} />
-                  <Text style={[styles.pinkOutlineBtnText, { color: COLORS.oceanPrimary }]}>
+                  <Ionicons name="share-outline" size={16} color={colors.oceanPrimary} />
+                  <Text
+                    style={[styles.pinkOutlineBtnText, { color: colors.oceanPrimary }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
                     导出 .json 文件
                   </Text>
                 </TouchableOpacity>
@@ -339,8 +409,10 @@ export const CoupleScheduleModal: React.FC<Props> = ({
 
             {coupleSchedule && (
               <TouchableOpacity style={styles.unbindBtn} onPress={handleUnbind}>
-                <Ionicons name="heart-dislike-outline" size={16} color={COLORS.danger} />
-                <Text style={styles.unbindText}>解除绑定并清空「{coupleSchedule.partnerName}」的课表</Text>
+                <Ionicons name="heart-dislike-outline" size={16} color={colors.danger} />
+                <Text style={styles.unbindText} numberOfLines={1}>
+                  解除绑定并清空「{coupleSchedule.partnerName}」的课表
+                </Text>
               </TouchableOpacity>
             )}
           </ScrollView>
@@ -350,270 +422,306 @@ export const CoupleScheduleModal: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.48)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 18,
-    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-    maxHeight: '90%',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  heartCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#FCE7F3',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  title: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: '#831843',
-  },
-  subtitle: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
-    marginTop: 1,
-  },
-  body: {
-    gap: 12,
-    paddingBottom: 12,
-  },
-  statusCard: {
-    backgroundColor: '#FDF2F8',
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#FBCFE8',
-    gap: 10,
-  },
-  statusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  statusTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#831843',
-  },
-  statusDesc: {
-    fontSize: 11.5,
-    color: '#9D174D',
-    marginTop: 2,
-  },
-  nickRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  nickLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  nickInput: {
-    flex: 1,
-    height: 36,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#F9A8D4',
-    backgroundColor: COLORS.white,
-    paddingHorizontal: 10,
-    fontSize: 13,
-    color: COLORS.textPrimary,
-  },
-  nickSaveBtn: {
-    backgroundColor: '#EC4899',
-    paddingHorizontal: 12,
-    height: 36,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  nickSaveText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  switchLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#831843',
-    flex: 1,
-  },
-  sectionCard: {
-    backgroundColor: COLORS.bg,
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 10,
-  },
-  sectionTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  ephemeralPartnerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#DB2777',
-    height: 42,
-    borderRadius: 11,
-    gap: 6,
-    paddingHorizontal: 10,
-  },
-  ephemeralPartnerBtnText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  orDivider: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-    textAlign: 'center',
-  },
-  pasteInput: {
-    minHeight: 62,
-    maxHeight: 90,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.white,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    fontSize: 12.5,
-    color: COLORS.textPrimary,
-    textAlignVertical: 'top',
-  },
-  btnRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  pinkPrimaryBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#EC4899',
-    height: 40,
-    borderRadius: 10,
-    gap: 5,
-  },
-  pinkPrimaryBtnText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  pinkOutlineBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: '#F9A8D4',
-    height: 40,
-    borderRadius: 10,
-    gap: 5,
-  },
-  pinkOutlineBtnText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#DB2777',
-  },
-  oceanBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.oceanPrimary,
-    height: 40,
-    borderRadius: 10,
-    gap: 5,
-  },
-  oceanOutlineBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.oceanLight,
-    height: 40,
-    borderRadius: 10,
-    gap: 5,
-  },
-  sampleCoupleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 7,
-    borderRadius: 9,
-    backgroundColor: '#FCE7F3',
-    gap: 5,
-  },
-  sampleCoupleText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#9D174D',
-  },
-  codePreviewBox: {
-    backgroundColor: COLORS.white,
-    borderRadius: 8,
-    padding: 8,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  codePreviewHint: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-    marginBottom: 3,
-  },
-  codePreviewText: {
-    fontSize: 10.5,
-    color: COLORS.oceanDeep,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  unbindBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: COLORS.dangerLight,
-    gap: 6,
-  },
-  unbindText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.danger,
-  },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: isDark ? 'rgba(2, 6, 23, 0.72)' : 'rgba(15, 23, 42, 0.48)',
+      justifyContent: 'flex-end',
+    },
+    sheet: {
+      backgroundColor: colors.surface,
+      borderTopLeftRadius: 24,
+      borderTopRightRadius: 24,
+      borderTopWidth: isDark ? 1 : 0,
+      borderTopColor: colors.border,
+      padding: 18,
+      maxHeight: '90%',
+    },
+    flexOne: {
+      flex: 1,
+      minWidth: 0,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginBottom: 12,
+    },
+    headerLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      flex: 1,
+      minWidth: 0,
+    },
+    headerTextWrap: {
+      flex: 1,
+      minWidth: 0,
+    },
+    heartCircle: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: isDark ? '#4C1433' : '#FCE7F3',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    title: {
+      fontSize: 17,
+      fontWeight: '800',
+      color: isDark ? '#FCE7F3' : '#831843',
+      flexShrink: 1,
+    },
+    subtitle: {
+      fontSize: 11,
+      color: colors.textSecondary,
+      marginTop: 1,
+      flexShrink: 1,
+    },
+    body: {
+      gap: 12,
+      paddingBottom: 12,
+    },
+    statusCard: {
+      backgroundColor: isDark ? '#2D0A22' : '#FDF2F8',
+      borderRadius: 14,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: isDark ? '#831843' : '#FBCFE8',
+      gap: 10,
+    },
+    statusRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    statusTitle: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: isDark ? '#FCE7F3' : '#831843',
+    },
+    statusDesc: {
+      fontSize: 11.5,
+      color: isDark ? '#F9A8D4' : '#9D174D',
+      marginTop: 2,
+    },
+    nickRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    nickLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      flexShrink: 0,
+    },
+    nickInput: {
+      flex: 1,
+      minWidth: 0,
+      height: 36,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: isDark ? '#9D174D' : '#F9A8D4',
+      backgroundColor: isDark ? colors.surface : colors.white,
+      paddingHorizontal: 10,
+      fontSize: 13,
+      color: colors.textPrimary,
+    },
+    nickSaveBtn: {
+      backgroundColor: isDark ? '#DB2777' : '#EC4899',
+      paddingHorizontal: 12,
+      height: 36,
+      borderRadius: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    nickSaveText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.white,
+    },
+    switchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 10,
+    },
+    switchLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: isDark ? '#FCE7F3' : '#831843',
+      flex: 1,
+    },
+    sectionCard: {
+      backgroundColor: isDark ? colors.surfaceElevated : colors.bg,
+      borderRadius: 14,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: 10,
+    },
+    sectionTitle: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    ephemeralPartnerBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#BE185D' : '#DB2777',
+      minHeight: 44,
+      paddingVertical: 8,
+      borderRadius: 11,
+      gap: 6,
+      paddingHorizontal: 10,
+    },
+    ephemeralPartnerBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.white,
+      flexShrink: 1,
+    },
+    orDivider: {
+      fontSize: 11,
+      color: colors.textMuted,
+      textAlign: 'center',
+    },
+    pasteInput: {
+      minHeight: 62,
+      maxHeight: 90,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: isDark ? colors.surface : colors.white,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      fontSize: 12.5,
+      color: colors.textPrimary,
+      textAlignVertical: 'top',
+    },
+    btnRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    pinkPrimaryBtn: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#DB2777' : '#EC4899',
+      minHeight: 42,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      gap: 5,
+    },
+    pinkPrimaryBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.white,
+      flexShrink: 1,
+    },
+    pinkOutlineBtn: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#3B0726' : colors.white,
+      borderWidth: 1,
+      borderColor: isDark ? '#9D174D' : '#F9A8D4',
+      minHeight: 42,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      gap: 5,
+    },
+    pinkOutlineBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? '#F9A8D4' : '#DB2777',
+      flexShrink: 1,
+    },
+    oceanBtn: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      minHeight: 42,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      gap: 5,
+    },
+    oceanOutlineBtn: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? colors.oceanTint : colors.white,
+      borderWidth: 1,
+      borderColor: isDark ? colors.oceanPrimary : colors.oceanLight,
+      minHeight: 42,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      gap: 5,
+    },
+    sampleCoupleBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 38,
+      paddingVertical: 7,
+      paddingHorizontal: 10,
+      borderRadius: 9,
+      backgroundColor: isDark ? '#4C1433' : '#FCE7F3',
+      gap: 5,
+    },
+    sampleCoupleText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? '#FBCFE8' : '#9D174D',
+      flexShrink: 1,
+    },
+    codePreviewBox: {
+      backgroundColor: isDark ? colors.surface : colors.white,
+      borderRadius: 8,
+      padding: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    codePreviewHint: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      marginBottom: 3,
+    },
+    codePreviewText: {
+      fontSize: 10.5,
+      color: isDark ? colors.oceanPrimary : colors.oceanDeep,
+      fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    },
+    unbindBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 42,
+      paddingHorizontal: 10,
+      borderRadius: 10,
+      backgroundColor: colors.dangerLight,
+      gap: 6,
+    },
+    unbindText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.danger,
+      flexShrink: 1,
+    },
+  });

@@ -13,6 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import {
   ensureAuthLoginServiceParam,
@@ -73,7 +74,8 @@ import {
   parseZfPeriodTimesResponse,
   parseZfScheduleResponse,
 } from '../services/scheduleParser';
-import { COLORS } from '../theme/colors';
+import { AppColorPalette } from '../theme/colors';
+import { useAppTheme } from '../theme/ThemeContext';
 import {
   EmptyClassroomSnapshot,
   EphemeralCredentials,
@@ -98,6 +100,9 @@ export const EphemeralSyncModal: React.FC<Props> = ({
   customHeaderTitle,
   syncJob,
 }) => {
+  const { colors, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [mode, setMode] = useState<AuthMode>('direct');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -1124,26 +1129,29 @@ export const EphemeralSyncModal: React.FC<Props> = ({
       <KeyboardAvoidingView
         style={styles.root}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 48 : 0}
       >
         {/* Header */}
         <View style={[styles.header, mode === 'webview' && styles.headerCompact]}>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.headerTitle, mode === 'webview' && { fontSize: 16 }]}>
+            <Text style={[styles.headerTitle, mode === 'webview' && { fontSize: 16 }]} numberOfLines={1}>
               {customHeaderTitle || '无痕同步海大教务'}
             </Text>
             {mode === 'direct' && (
-              <Text style={styles.headerSub}>课表 · 考试 · 绩点 · 学分 一键拉取</Text>
+              <Text style={styles.headerSub} numberOfLines={1}>
+                课表 · 考试 · 绩点 · 学分 一键拉取
+              </Text>
             )}
           </View>
           <TouchableOpacity onPress={handleClose} style={styles.closeBtn} hitSlop={10}>
-            <Ionicons name="close" size={24} color={COLORS.textSecondary} />
+            <Ionicons name="close" size={24} color={colors.textSecondary} />
           </TouchableOpacity>
         </View>
 
         {/* Zero-Retention Privacy Banner */}
         {mode === 'direct' && (
           <View style={styles.privacyBanner}>
-            <Ionicons name="shield-checkmark" size={18} color={COLORS.emerald} />
+            <Ionicons name="shield-checkmark" size={18} color={colors.emerald} />
             <View style={styles.privacyTextWrap}>
               <Text style={styles.privacyTitle}>一步直通教务 · 凭据用完即删</Text>
               <Text style={styles.privacyDesc}>
@@ -1165,11 +1173,13 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             <Ionicons
               name="flash-outline"
               size={15}
-              color={mode === 'direct' ? COLORS.white : COLORS.textSecondary}
+              color={mode === 'direct' ? colors.white : colors.textSecondary}
             />
             <Text
               style={[styles.modeTabText, mode === 'direct' && styles.modeTabTextActive]}
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
             >
               极速直连（一步直通）
             </Text>
@@ -1185,11 +1195,13 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             <Ionicons
               name="chatbox-ellipses-outline"
               size={15}
-              color={mode === 'webview' ? COLORS.white : COLORS.textSecondary}
+              color={mode === 'webview' ? colors.white : colors.textSecondary}
             />
             <Text
               style={[styles.modeTabText, mode === 'webview' && styles.modeTabTextActive]}
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
             >
               短信免密 / 官网网页
             </Text>
@@ -1199,7 +1211,10 @@ export const EphemeralSyncModal: React.FC<Props> = ({
         {mode === 'direct' ? (
           <ScrollView
             ref={scrollViewRef}
-            contentContainerStyle={styles.formContent}
+            contentContainerStyle={[
+              styles.formContent,
+              { paddingBottom: Math.max(insets.bottom + 28, 36) },
+            ]}
             keyboardShouldPersistTaps="handled"
           >
             {/* Route selector for Direct Mode (Auto / Off-campus WebVPN / Campus Direct) */}
@@ -1241,7 +1256,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             <View style={styles.routeCard}>
               {preparing ? (
                 <View style={styles.rowCenter}>
-                  <ActivityIndicator size="small" color={COLORS.oceanPrimary} />
+                  <ActivityIndicator size="small" color={colors.oceanPrimary} />
                   <Text style={styles.routeText}>
                     {webViewRoutePref === 'wfw'
                       ? '正在直连海大校外微门户通道 (wfw.gdou.edu.cn)...'
@@ -1252,7 +1267,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                 </View>
               ) : session ? (
                 <View style={styles.rowCenter}>
-                  <Ionicons name="checkmark-circle" size={18} color={COLORS.emerald} />
+                  <Ionicons name="checkmark-circle" size={18} color={colors.emerald} />
                   <Text style={styles.routeText}>
                     {session.isWebVpn
                       ? '已接入海大认证中心与校外微门户通道 (wfw.gdou.edu.cn)'
@@ -1266,7 +1281,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                     disabled={syncing}
                     hitSlop={8}
                   >
-                    <Ionicons name="refresh" size={16} color={COLORS.textMuted} />
+                    <Ionicons name="refresh" size={16} color={colors.textMuted} />
                   </TouchableOpacity>
                 </View>
               ) : (
@@ -1277,8 +1292,8 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                   }}
                   style={styles.rowCenter}
                 >
-                  <Ionicons name="refresh" size={18} color={COLORS.coral} />
-                  <Text style={[styles.routeText, { color: COLORS.coral }]}>
+                  <Ionicons name="refresh" size={18} color={colors.coral} />
+                  <Text style={[styles.routeText, { color: colors.coral }]}>
                     点击重新连接海大认证入口
                   </Text>
                 </TouchableOpacity>
@@ -1295,11 +1310,11 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                 </Text>
 
                 <View style={styles.inputRow}>
-                  <Ionicons name="lock-closed-outline" size={18} color={COLORS.textMuted} />
+                  <Ionicons name="lock-closed-outline" size={18} color={colors.textMuted} />
                   <TextInput
                     style={styles.input}
                     placeholder="重新输入统一身份认证密码"
-                    placeholderTextColor={COLORS.textMuted}
+                    placeholderTextColor={colors.textMuted}
                     value={subAuthPassword}
                     onChangeText={setSubAuthPassword}
                     secureTextEntry={!showSubAuthPassword}
@@ -1316,7 +1331,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                     <Ionicons
                       name={showSubAuthPassword ? 'eye-off-outline' : 'eye-outline'}
                       size={20}
-                      color={COLORS.textSecondary}
+                      color={colors.textSecondary}
                     />
                   </TouchableOpacity>
                 </View>
@@ -1326,11 +1341,11 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                     <Text style={styles.fieldLabel}>教务通道图形验证码（点击图片可刷新）</Text>
                     <View style={styles.captchaRow}>
                       <View style={[styles.inputRow, { flex: 1, marginBottom: 0 }]}>
-                        <Ionicons name="shield-outline" size={18} color={COLORS.textMuted} />
+                        <Ionicons name="shield-outline" size={18} color={colors.textMuted} />
                         <TextInput
                           style={styles.input}
                           placeholder="输入右侧 4 位验证码"
-                          placeholderTextColor={COLORS.textMuted}
+                          placeholderTextColor={colors.textMuted}
                           value={subAuthCaptcha}
                           onChangeText={setSubAuthCaptcha}
                           autoCapitalize="none"
@@ -1345,7 +1360,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                         disabled={refreshingSubCaptcha || syncing}
                       >
                         {refreshingSubCaptcha ? (
-                          <ActivityIndicator size="small" color={COLORS.oceanPrimary} />
+                          <ActivityIndicator size="small" color={colors.oceanPrimary} />
                         ) : wfwSubAuth.captchaImageUri ? (
                           <Image
                             source={{ uri: wfwSubAuth.captchaImageUri }}
@@ -1366,10 +1381,10 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                   onPress={handleSubmitWfwSubAuth}
                 >
                   {syncing ? (
-                    <ActivityIndicator color={COLORS.white} />
+                    <ActivityIndicator color={colors.white} />
                   ) : (
                     <>
-                      <Ionicons name="cloud-download-outline" size={20} color={COLORS.white} />
+                      <Ionicons name="cloud-download-outline" size={20} color={colors.white} />
                       <Text style={styles.primaryBtnText}>确认并拉取课表 / 考试 / 绩点学分</Text>
                     </>
                   )}
@@ -1403,12 +1418,12 @@ export const EphemeralSyncModal: React.FC<Props> = ({
 
                 <View style={styles.captchaRow}>
                   <View style={[styles.inputRow, { flex: 1, marginBottom: 0 }]}>
-                    <Ionicons name="keypad-outline" size={18} color={COLORS.textMuted} />
+                    <Ionicons name="keypad-outline" size={18} color={colors.textMuted} />
                     <TextInput
                       ref={mfaInputRef}
                       style={styles.input}
                       placeholder="输入 6 位动态验证码"
-                      placeholderTextColor={COLORS.textMuted}
+                      placeholderTextColor={colors.textMuted}
                       keyboardType="number-pad"
                       textContentType="oneTimeCode"
                       autoComplete="sms-otp"
@@ -1428,7 +1443,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                     disabled={sendingMfaCode || mfaCooldown > 0}
                   >
                     {sendingMfaCode ? (
-                      <ActivityIndicator size="small" color={COLORS.white} />
+                      <ActivityIndicator size="small" color={colors.white} />
                     ) : (
                       <Text style={styles.sendCodeText}>
                         {mfaCooldown > 0 ? `${mfaCooldown}s 后重发` : '获取验证码'}
@@ -1445,10 +1460,10 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                   onPress={handleSubmitMfaCode}
                 >
                   {syncing ? (
-                    <ActivityIndicator color={COLORS.white} />
+                    <ActivityIndicator color={colors.white} />
                   ) : (
                     <>
-                      <Ionicons name="checkmark-done-outline" size={20} color={COLORS.white} />
+                      <Ionicons name="checkmark-done-outline" size={20} color={colors.white} />
                       <Text style={styles.primaryBtnText}>验证并同步课表 / 考试 / 绩点学分</Text>
                     </>
                   )}
@@ -1458,11 +1473,11 @@ export const EphemeralSyncModal: React.FC<Props> = ({
               <>
                 <Text style={styles.fieldLabel}>学号 / 统一身份认证账号</Text>
                 <View style={styles.inputRow}>
-                  <Ionicons name="person-outline" size={18} color={COLORS.textMuted} />
+                  <Ionicons name="person-outline" size={18} color={colors.textMuted} />
                   <TextInput
                     style={styles.input}
                     placeholder="请输入广东海洋大学学号"
-                    placeholderTextColor={COLORS.textMuted}
+                    placeholderTextColor={colors.textMuted}
                     value={username}
                     onChangeText={setUsername}
                     onBlur={handleUsernameBlur}
@@ -1478,12 +1493,12 @@ export const EphemeralSyncModal: React.FC<Props> = ({
 
                 <Text style={styles.fieldLabel}>统一身份认证密码（仅本次输一次，用完即删）</Text>
                 <View style={styles.inputRow}>
-                  <Ionicons name="lock-closed-outline" size={18} color={COLORS.textMuted} />
+                  <Ionicons name="lock-closed-outline" size={18} color={colors.textMuted} />
                   <TextInput
                     ref={passwordInputRef}
                     style={styles.input}
                     placeholder="请输入统一身份认证密码"
-                    placeholderTextColor={COLORS.textMuted}
+                    placeholderTextColor={colors.textMuted}
                     value={password}
                     onChangeText={setPassword}
                     secureTextEntry={!showPassword}
@@ -1505,7 +1520,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                     <Ionicons
                       name={showPassword ? 'eye-off-outline' : 'eye-outline'}
                       size={20}
-                      color={COLORS.textSecondary}
+                      color={colors.textSecondary}
                     />
                   </TouchableOpacity>
                 </View>
@@ -1515,12 +1530,12 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                     <Text style={styles.fieldLabel}>图形验证码（点击图片可刷新）</Text>
                     <View style={styles.captchaRow}>
                       <View style={[styles.inputRow, { flex: 1, marginBottom: 0 }]}>
-                        <Ionicons name="shield-outline" size={18} color={COLORS.textMuted} />
+                        <Ionicons name="shield-outline" size={18} color={colors.textMuted} />
                         <TextInput
                           ref={captchaInputRef}
                           style={styles.input}
                           placeholder="输入右侧 4 位验证码"
-                          placeholderTextColor={COLORS.textMuted}
+                          placeholderTextColor={colors.textMuted}
                           value={captcha}
                           onChangeText={setCaptcha}
                           returnKeyType="go"
@@ -1541,7 +1556,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                         disabled={checkingCaptcha || syncing}
                       >
                         {checkingCaptcha ? (
-                          <ActivityIndicator size="small" color={COLORS.oceanPrimary} />
+                          <ActivityIndicator size="small" color={colors.oceanPrimary} />
                         ) : captchaUri ? (
                           <Image source={{ uri: captchaUri }} style={styles.captchaImg} resizeMode="contain" />
                         ) : (
@@ -1554,7 +1569,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
 
                 {errorText && (
                   <View style={styles.errorBox}>
-                    <Ionicons name="alert-circle" size={18} color={COLORS.danger} />
+                    <Ionicons name="alert-circle" size={18} color={colors.danger} />
                     <Text style={styles.errorText}>{errorText}</Text>
                   </View>
                 )}
@@ -1569,7 +1584,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                   <Ionicons
                     name={customTermOpen ? 'chevron-up' : 'chevron-down'}
                     size={16}
-                    color={COLORS.oceanPrimary}
+                    color={colors.oceanPrimary}
                   />
                 </TouchableOpacity>
 
@@ -1580,7 +1595,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                       <TextInput
                         style={styles.miniInput}
                         placeholder="自动"
-                        placeholderTextColor={COLORS.textMuted}
+                        placeholderTextColor={colors.textMuted}
                         keyboardType="number-pad"
                         value={xnmOverride}
                         onChangeText={setXnmOverride}
@@ -1591,7 +1606,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                       <TextInput
                         style={styles.miniInput}
                         placeholder="自动"
-                        placeholderTextColor={COLORS.textMuted}
+                        placeholderTextColor={colors.textMuted}
                         keyboardType="number-pad"
                         value={xqmOverride}
                         onChangeText={setXqmOverride}
@@ -1609,10 +1624,10 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                   onPress={handleDirectSync}
                 >
                   {syncing || checkingCaptcha ? (
-                    <ActivityIndicator color={COLORS.white} />
+                    <ActivityIndicator color={colors.white} />
                   ) : (
                     <>
-                      <Ionicons name="cloud-download-outline" size={20} color={COLORS.white} />
+                      <Ionicons name="cloud-download-outline" size={20} color={colors.white} />
                       <Text style={styles.primaryBtnText}>立即拉取课表 / 考试 / 绩点学分</Text>
                     </>
                   )}
@@ -1622,14 +1637,14 @@ export const EphemeralSyncModal: React.FC<Props> = ({
 
             {syncing && (
               <TouchableOpacity style={styles.cancelSyncBtn} onPress={handleCancelSync}>
-                <Ionicons name="stop-circle-outline" size={17} color={COLORS.danger} />
+                <Ionicons name="stop-circle-outline" size={17} color={colors.danger} />
                 <Text style={styles.cancelSyncText}>取消本次同步并清理会话</Text>
               </TouchableOpacity>
             )}
 
             {(mfaChallenge || wfwSubAuth) && errorText && (
               <View style={styles.errorBox}>
-                <Ionicons name="alert-circle" size={18} color={COLORS.danger} />
+                <Ionicons name="alert-circle" size={18} color={colors.danger} />
                 <Text style={styles.errorText}>{errorText}</Text>
               </View>
             )}
@@ -1659,7 +1674,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             </TouchableOpacity>
           </ScrollView>
         ) : (
-          <View style={styles.webViewWrap}>
+          <View style={[styles.webViewWrap, { paddingBottom: insets.bottom }]}>
             {/* Route selector for campus-direct vs off-campus WebVPN + 1-tap SMS / Password toggle */}
             <View style={styles.webViewRouteBar}>
               {(
@@ -1704,7 +1719,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             </View>
 
             <View style={styles.webViewStatusBar}>
-              <Ionicons name="shield-checkmark" size={15} color={COLORS.emerald} />
+              <Ionicons name="shield-checkmark" size={15} color={colors.emerald} />
               <Text style={styles.webViewStatusText} numberOfLines={1}>
                 {probingWebViewRoute ? '正在探测网络通道...' : webViewStatus}
               </Text>
@@ -1713,14 +1728,14 @@ export const EphemeralSyncModal: React.FC<Props> = ({
                 style={styles.webViewActionBtn}
                 hitSlop={6}
               >
-                <Ionicons name="arrow-back" size={16} color={COLORS.textSecondary} />
+                <Ionicons name="arrow-back" size={16} color={colors.textSecondary} />
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => reloadWebView()}
                 style={styles.webViewActionBtn}
                 hitSlop={6}
               >
-                <Ionicons name="refresh" size={16} color={COLORS.oceanPrimary} />
+                <Ionicons name="refresh" size={16} color={colors.oceanPrimary} />
               </TouchableOpacity>
             </View>
             {webViewProgress > 0 && webViewProgress < 1 && (
@@ -1730,13 +1745,13 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             )}
             {errorText && (
               <View style={[styles.errorBox, { marginHorizontal: 12, marginTop: 6, marginBottom: 4 }]}>
-                <Ionicons name="alert-circle" size={16} color={COLORS.danger} />
+                <Ionicons name="alert-circle" size={16} color={colors.danger} />
                 <Text style={styles.errorText}>{errorText}</Text>
               </View>
             )}
             {waitingInitialAutoProbe ? (
               <View style={styles.webViewProbeWrap}>
-                <ActivityIndicator size="large" color={COLORS.oceanPrimary} />
+                <ActivityIndicator size="large" color={colors.oceanPrimary} />
                 <Text style={styles.webViewProbeText}>
                   正在自动识别校内直连 / 校外微门户通道...
                 </Text>
@@ -1978,445 +1993,454 @@ export const EphemeralSyncModal: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: COLORS.bg,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingTop: Platform.OS === 'ios' ? 18 : 16,
-    paddingBottom: 12,
-    backgroundColor: COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  headerCompact: {
-    paddingTop: Platform.OS === 'ios' ? 12 : 10,
-    paddingBottom: 8,
-  },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  headerSub: {
-    fontSize: 12,
-    color: COLORS.textMuted,
-    marginTop: 2,
-  },
-  closeBtn: {
-    padding: 4,
-  },
-  privacyBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.emeraldLight,
-    marginHorizontal: 14,
-    marginTop: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 10,
-    gap: 8,
-  },
-  privacyTextWrap: {
-    flex: 1,
-  },
-  privacyTitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: '#065F46',
-  },
-  privacyDesc: {
-    fontSize: 11.5,
-    color: '#047857',
-    marginTop: 2,
-    lineHeight: 15,
-  },
-  modeTabs: {
-    flexDirection: 'row',
-    marginHorizontal: 14,
-    marginTop: 8,
-    backgroundColor: COLORS.borderLight,
-    borderRadius: 10,
-    padding: 4,
-    gap: 4,
-  },
-  modeTab: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 9,
-    borderRadius: 8,
-    gap: 6,
-  },
-  modeTabActive: {
-    backgroundColor: COLORS.oceanPrimary,
-  },
-  modeTabText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  modeTabTextActive: {
-    color: COLORS.white,
-  },
-  formContent: {
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 36,
-  },
-  directRouteBar: {
-    flexDirection: 'row',
-    gap: 6,
-    marginBottom: 8,
-  },
-  routeCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  rowCenter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  routeText: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
-    flex: 1,
-  },
-  mfaBox: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: COLORS.oceanPrimary,
-    marginBottom: 12,
-    gap: 10,
-  },
-  mfaTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  mfaSub: {
-    fontSize: 12.5,
-    color: COLORS.textSecondary,
-    lineHeight: 18,
-  },
-  mfaTypeRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  mfaTypeChip: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.bg,
-    alignItems: 'center',
-  },
-  mfaTypeChipActive: {
-    backgroundColor: COLORS.oceanLight,
-    borderColor: COLORS.oceanPrimary,
-  },
-  mfaTypeText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  mfaTypeTextActive: {
-    color: COLORS.oceanPrimary,
-    fontWeight: '700',
-  },
-  sendCodeBtn: {
-    backgroundColor: COLORS.coral,
-    paddingHorizontal: 14,
-    height: 48,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sendCodeText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  mfaHintText: {
-    fontSize: 12,
-    color: COLORS.emerald,
-    fontWeight: '600',
-  },
-  fieldLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textPrimary,
-    marginBottom: 6,
-    marginTop: 6,
-  },
-  inputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    height: 48,
-    marginBottom: 10,
-    gap: 8,
-  },
-  input: {
-    flex: 1,
-    fontSize: 15,
-    color: COLORS.textPrimary,
-  },
-  captchaBox: {
-    marginTop: 4,
-    marginBottom: 10,
-  },
-  captchaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  captchaImgWrap: {
-    width: 112,
-    height: 48,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  captchaImg: {
-    width: 108,
-    height: 44,
-  },
-  captchaReload: {
-    fontSize: 13,
-    color: COLORS.oceanPrimary,
-    fontWeight: '600',
-  },
-  termToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-    marginTop: 4,
-  },
-  termToggleText: {
-    fontSize: 12.5,
-    color: COLORS.oceanPrimary,
-    fontWeight: '600',
-  },
-  termRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 10,
-  },
-  miniLabel: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    marginBottom: 4,
-  },
-  miniInput: {
-    height: 40,
-    backgroundColor: COLORS.surface,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 10,
-    fontSize: 14,
-    color: COLORS.textPrimary,
-  },
-  errorBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: COLORS.dangerLight,
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 6,
-    marginBottom: 8,
-    gap: 8,
-  },
-  errorText: {
-    flex: 1,
-    fontSize: 12.5,
-    color: COLORS.danger,
-    lineHeight: 18,
-  },
-  primaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.oceanPrimary,
-    height: 50,
-    borderRadius: 14,
-    marginTop: 10,
-    gap: 8,
-  },
-  primaryBtnDisabled: {
-    opacity: 0.6,
-  },
-  primaryBtnText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  cancelSyncBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.dangerLight,
-    height: 40,
-    borderRadius: 10,
-    marginTop: 8,
-    gap: 6,
-  },
-  cancelSyncText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.danger,
-  },
-  logBox: {
-    marginTop: 14,
-    backgroundColor: COLORS.surface,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 12,
-  },
-  logTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-    marginBottom: 6,
-  },
-  logLine: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    lineHeight: 18,
-  },
-  fallbackHint: {
-    alignItems: 'center',
-    paddingVertical: 14,
-  },
-  fallbackHintText: {
-    fontSize: 12.5,
-    color: COLORS.oceanPrimary,
-    fontWeight: '600',
-  },
-  webViewWrap: {
-    flex: 1,
-    marginTop: 8,
-  },
-  webViewRouteBar: {
-    flexDirection: 'row',
-    paddingHorizontal: 12,
-    paddingBottom: 6,
-    gap: 6,
-  },
-  routePill: {
-    flex: 1,
-    paddingVertical: 5,
-    borderRadius: 8,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-  },
-  routePillActive: {
-    backgroundColor: COLORS.oceanLight,
-    borderColor: COLORS.oceanPrimary,
-  },
-  routePillText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  routePillTextActive: {
-    color: COLORS.oceanPrimary,
-    fontWeight: '700',
-  },
-  smsTogglePill: {
-    paddingVertical: 5,
-    paddingHorizontal: 9,
-    borderRadius: 8,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  smsTogglePillActive: {
-    backgroundColor: COLORS.emeraldLight,
-    borderColor: COLORS.emerald,
-  },
-  smsToggleText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  smsToggleTextActive: {
-    color: '#065F46',
-    fontWeight: '700',
-  },
-  webViewStatusBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    backgroundColor: COLORS.emeraldLight,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: '#A7F3D0',
-    gap: 6,
-  },
-  webViewStatusText: {
-    flex: 1,
-    fontSize: 11.5,
-    color: '#065F46',
-    fontWeight: '600',
-  },
-  webViewActionBtn: {
-    padding: 4,
-    borderRadius: 6,
-    backgroundColor: 'rgba(255,255,255,0.7)',
-  },
-  progressTrack: {
-    height: 2,
-    backgroundColor: COLORS.borderLight,
-  },
-  progressFill: {
-    height: 2,
-    backgroundColor: COLORS.oceanPrimary,
-  },
-  webView: {
-    flex: 1,
-  },
-  webViewProbeWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    paddingHorizontal: 24,
-  },
-  webViewProbeText: {
-    fontSize: 13.5,
-    color: COLORS.textSecondary,
-    textAlign: 'center',
-  },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: colors.bg,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 18,
+      paddingTop: Platform.OS === 'ios' ? 18 : 16,
+      paddingBottom: 12,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+      gap: 8,
+    },
+    headerCompact: {
+      paddingTop: Platform.OS === 'ios' ? 12 : 10,
+      paddingBottom: 8,
+    },
+    headerTitle: {
+      fontSize: 18,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    headerSub: {
+      fontSize: 12,
+      color: colors.textMuted,
+      marginTop: 2,
+    },
+    closeBtn: {
+      padding: 4,
+    },
+    privacyBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: colors.emeraldLight,
+      marginHorizontal: 14,
+      marginTop: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 10,
+      gap: 8,
+    },
+    privacyTextWrap: {
+      flex: 1,
+    },
+    privacyTitle: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? '#A7F3D0' : '#065F46',
+    },
+    privacyDesc: {
+      fontSize: 11.5,
+      color: isDark ? '#6EE7B7' : '#047857',
+      marginTop: 2,
+      lineHeight: 15,
+    },
+    modeTabs: {
+      flexDirection: 'row',
+      marginHorizontal: 14,
+      marginTop: 8,
+      backgroundColor: isDark ? colors.surfaceElevated : colors.borderLight,
+      borderRadius: 10,
+      padding: 4,
+      gap: 4,
+    },
+    modeTab: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 9,
+      paddingHorizontal: 6,
+      borderRadius: 8,
+      gap: 5,
+    },
+    modeTabActive: {
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+    },
+    modeTabText: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      flexShrink: 1,
+    },
+    modeTabTextActive: {
+      color: colors.white,
+    },
+    formContent: {
+      paddingHorizontal: 16,
+      paddingTop: 10,
+      paddingBottom: 36,
+    },
+    directRouteBar: {
+      flexDirection: 'row',
+      gap: 6,
+      marginBottom: 8,
+    },
+    routeCard: {
+      backgroundColor: colors.surface,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      marginBottom: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    rowCenter: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    routeText: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      flex: 1,
+    },
+    mfaBox: {
+      backgroundColor: colors.surface,
+      borderRadius: 14,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: colors.oceanPrimary,
+      marginBottom: 12,
+      gap: 10,
+    },
+    mfaTitle: {
+      fontSize: 15,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    mfaSub: {
+      fontSize: 12.5,
+      color: colors.textSecondary,
+      lineHeight: 18,
+    },
+    mfaTypeRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    mfaTypeChip: {
+      flex: 1,
+      paddingVertical: 8,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceElevated,
+      alignItems: 'center',
+    },
+    mfaTypeChipActive: {
+      backgroundColor: colors.oceanLight,
+      borderColor: colors.oceanPrimary,
+    },
+    mfaTypeText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    mfaTypeTextActive: {
+      color: isDark ? '#E0F2FE' : colors.oceanPrimary,
+      fontWeight: '700',
+    },
+    sendCodeBtn: {
+      backgroundColor: isDark ? '#EA580C' : colors.coral,
+      paddingHorizontal: 14,
+      height: 48,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sendCodeText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.white,
+    },
+    mfaHintText: {
+      fontSize: 12,
+      color: colors.emerald,
+      fontWeight: '600',
+    },
+    fieldLabel: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.textPrimary,
+      marginBottom: 6,
+      marginTop: 6,
+    },
+    inputRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      height: 48,
+      marginBottom: 10,
+      gap: 8,
+    },
+    input: {
+      flex: 1,
+      fontSize: 15,
+      color: colors.textPrimary,
+    },
+    captchaBox: {
+      marginTop: 4,
+      marginBottom: 10,
+    },
+    captchaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
+    captchaImgWrap: {
+      width: 112,
+      height: 48,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: '#FFFFFF',
+      alignItems: 'center',
+      justifyContent: 'center',
+      overflow: 'hidden',
+    },
+    captchaImg: {
+      width: 108,
+      height: 44,
+    },
+    captchaReload: {
+      fontSize: 13,
+      color: colors.oceanPrimary,
+      fontWeight: '600',
+    },
+    termToggle: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingVertical: 8,
+      marginTop: 4,
+    },
+    termToggleText: {
+      flex: 1,
+      fontSize: 12.5,
+      color: colors.oceanPrimary,
+      fontWeight: '600',
+    },
+    termRow: {
+      flexDirection: 'row',
+      gap: 10,
+      marginBottom: 10,
+    },
+    miniLabel: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      marginBottom: 4,
+    },
+    miniInput: {
+      height: 40,
+      backgroundColor: colors.surface,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 10,
+      fontSize: 14,
+      color: colors.textPrimary,
+    },
+    errorBox: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      backgroundColor: colors.dangerLight,
+      borderRadius: 10,
+      padding: 10,
+      marginTop: 6,
+      marginBottom: 8,
+      gap: 8,
+    },
+    errorText: {
+      flex: 1,
+      fontSize: 12.5,
+      color: colors.danger,
+      lineHeight: 18,
+    },
+    primaryBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      minHeight: 50,
+      paddingHorizontal: 14,
+      borderRadius: 14,
+      marginTop: 10,
+      gap: 8,
+    },
+    primaryBtnDisabled: {
+      opacity: 0.6,
+    },
+    primaryBtnText: {
+      fontSize: 15,
+      fontWeight: '700',
+      color: colors.white,
+      flexShrink: 1,
+    },
+    cancelSyncBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.dangerLight,
+      height: 40,
+      borderRadius: 10,
+      marginTop: 8,
+      gap: 6,
+    },
+    cancelSyncText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.danger,
+    },
+    logBox: {
+      marginTop: 14,
+      backgroundColor: colors.surface,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 12,
+    },
+    logTitle: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+      marginBottom: 6,
+    },
+    logLine: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      lineHeight: 18,
+    },
+    fallbackHint: {
+      alignItems: 'center',
+      paddingVertical: 14,
+    },
+    fallbackHintText: {
+      fontSize: 12.5,
+      color: colors.oceanPrimary,
+      fontWeight: '600',
+      textAlign: 'center',
+    },
+    webViewWrap: {
+      flex: 1,
+      marginTop: 8,
+    },
+    webViewRouteBar: {
+      flexDirection: 'row',
+      paddingHorizontal: 12,
+      paddingBottom: 6,
+      gap: 6,
+    },
+    routePill: {
+      flex: 1,
+      paddingVertical: 5,
+      paddingHorizontal: 4,
+      borderRadius: 8,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+    },
+    routePillActive: {
+      backgroundColor: colors.oceanLight,
+      borderColor: colors.oceanPrimary,
+    },
+    routePillText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    routePillTextActive: {
+      color: isDark ? '#E0F2FE' : colors.oceanPrimary,
+      fontWeight: '700',
+    },
+    smsTogglePill: {
+      paddingVertical: 5,
+      paddingHorizontal: 9,
+      borderRadius: 8,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    smsTogglePillActive: {
+      backgroundColor: colors.emeraldLight,
+      borderColor: colors.emerald,
+    },
+    smsToggleText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    smsToggleTextActive: {
+      color: isDark ? '#A7F3D0' : '#065F46',
+      fontWeight: '700',
+    },
+    webViewStatusBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      backgroundColor: colors.emeraldLight,
+      borderTopWidth: 1,
+      borderBottomWidth: 1,
+      borderColor: isDark ? '#065F46' : '#A7F3D0',
+      gap: 6,
+    },
+    webViewStatusText: {
+      flex: 1,
+      fontSize: 11.5,
+      color: isDark ? '#A7F3D0' : '#065F46',
+      fontWeight: '600',
+    },
+    webViewActionBtn: {
+      padding: 4,
+      borderRadius: 6,
+      backgroundColor: isDark ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.7)',
+    },
+    progressTrack: {
+      height: 2,
+      backgroundColor: colors.borderLight,
+    },
+    progressFill: {
+      height: 2,
+      backgroundColor: colors.oceanPrimary,
+    },
+    webView: {
+      flex: 1,
+    },
+    webViewProbeWrap: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+      paddingHorizontal: 24,
+    },
+    webViewProbeText: {
+      fontSize: 13.5,
+      color: colors.textSecondary,
+      textAlign: 'center',
+    },
+  });

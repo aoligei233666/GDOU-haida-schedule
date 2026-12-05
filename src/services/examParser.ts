@@ -22,6 +22,24 @@ interface RawZfExam {
   jklsmc?: string;
 }
 
+function firstNonEmpty(...vals: Array<unknown>): string {
+  for (const v of vals) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s.length > 0) return s;
+  }
+  return '';
+}
+
+function shortSignatureHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash.toString(36);
+}
+
 function isValidYmd(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1 || day > 31) return false;
   const d = new Date(Date.UTC(year, month - 1, day));
@@ -57,18 +75,20 @@ export function parseExamDateTime(
   const combined = `${kssj ?? ''} ${ksrq ?? ''} ${qzsj ?? ''}`
     .replace(/（/g, '(')
     .replace(/）/g, ')')
+    .replace(/：/g, ':')
+    .replace(/[–—]/g, '-')
     .replace(/年|月/g, '-')
     .replace(/日/g, ' ')
     .trim();
 
-  const dateMatch = combined.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
-  const timeMatch = combined.match(/(\d{1,2}:\d{2})\s*[-~至]\s*(\d{1,2}:\d{2})/);
+  const dateMatch = combined.match(/(\d{4})([-/.])(\d{1,2})\2(\d{1,2})/);
+  const timeMatch = combined.match(/(\d{1,2}:\d{2})(?::\d{2})?\s*[-~至]\s*(\d{1,2}:\d{2})(?::\d{2})?/);
 
   let dateText = '';
   if (dateMatch) {
     const y = parseInt(dateMatch[1], 10);
-    const m = parseInt(dateMatch[2], 10);
-    const d = parseInt(dateMatch[3], 10);
+    const m = parseInt(dateMatch[3], 10);
+    const d = parseInt(dateMatch[4], 10);
     if (isValidYmd(y, m, d)) {
       dateText = `${dateMatch[1]}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }
@@ -103,15 +123,16 @@ export function parseZfExamResponse(raw: unknown): ExamItem[] {
         : [];
 
   const seen = new Set<string>();
+  const usedIds = new Map<string, number>();
   const exams: ExamItem[] = [];
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
-    const courseName = String(item.kcmc ?? '').trim();
+    const courseName = firstNonEmpty(item.kcmc);
     if (!courseName) continue;
 
     // Properly fall back when kssj is empty string "" while ksrq/qzsj are provided
-    const kssjClean = String(item.kssj ?? '').trim();
+    const kssjClean = firstNonEmpty(item.kssj);
     const fallbackCombined = [item.ksrq, item.qzsj]
       .map((v) => String(v ?? '').trim())
       .filter(Boolean)
@@ -127,21 +148,28 @@ export function parseZfExamResponse(raw: unknown): ExamItem[] {
         : dateText;
     const rawTimeText = kssjClean || fallbackCombined || derivedFormatted;
 
-    const location = String(item.cdmc ?? item.jsmc ?? item.ksdd ?? '考场待公布').trim();
-    const seatNumber = String(item.zwh ?? item.jsz ?? '').trim();
+    const location = firstNonEmpty(item.cdmc, item.jsmc, item.ksdd) || '考场待公布';
+    const seatNumber = firstNonEmpty(item.zwh, item.jsz);
     const examType =
       [item.ksfs, item.ksxzmc].map((v) => String(v ?? '').trim()).filter(Boolean).join(' · ') ||
-      String(item.ksmc ?? '期末考试').trim();
-    const courseCode = String(item.kch ?? item.kch_id ?? '').trim();
-    const campus = String(item.cdxqmc ?? item.xqmc ?? '').trim();
-    const invigilator = String(item.jklsmc ?? item.xm ?? '').trim();
+      firstNonEmpty(item.ksmc) ||
+      '期末考试';
+    const courseCode = firstNonEmpty(item.kch, item.kch_id);
+    const campus = firstNonEmpty(item.cdxqmc, item.xqmc);
+    const invigilator = firstNonEmpty(item.jklsmc, item.xm);
 
     const dedup = `${courseName}|${rawTimeText}|${location}|${seatNumber}`;
     if (seen.has(dedup)) continue;
     seen.add(dedup);
 
+    const sigInput = `${courseCode || courseName}|${dateText}|${startTimeText}|${location}|${examType}`;
+    const baseId = `exam-${courseCode || shortSignatureHash(courseName)}-${dateText || 'tbd'}-${shortSignatureHash(sigInput)}`;
+    const prevCount = usedIds.get(baseId) ?? 0;
+    usedIds.set(baseId, prevCount + 1);
+    const id = prevCount === 0 ? baseId : `${baseId}-${prevCount}`;
+
     exams.push({
-      id: `exam-${courseCode || courseName}-${dateText || i}-${i}`,
+      id,
       courseName,
       courseCode,
       examType,
@@ -186,13 +214,11 @@ export function getExamCountdown(exam: ExamItem, now: Date = new Date()): ExamCo
     return { status: 'past', daysLeft: -1, label: '已结束' };
   }
 
-  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const examMidnight = new Date(
-    examStart.getFullYear(),
-    examStart.getMonth(),
-    examStart.getDate()
-  ).getTime();
-  const diffDays = Math.round((examMidnight - todayMidnight) / (24 * 60 * 60 * 1000));
+  const diffDays = Math.floor(
+    (Date.UTC(examStart.getFullYear(), examStart.getMonth(), examStart.getDate()) -
+      Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) /
+      86_400_000
+  );
 
   if (diffDays <= 0) {
     return { status: 'today', daysLeft: 0, label: '今日考试' };
@@ -204,15 +230,19 @@ export function getExamCountdown(exam: ExamItem, now: Date = new Date()): ExamCo
 }
 
 export function parseExamIsoLocal(iso: string): Date {
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
-  if (!m) return new Date(iso);
+  const trimmed = String(iso ?? '').trim();
+  if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    return new Date(trimmed);
+  }
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return new Date(trimmed);
   return new Date(
     parseInt(m[1], 10),
     parseInt(m[2], 10) - 1,
     parseInt(m[3], 10),
     parseInt(m[4], 10),
     parseInt(m[5], 10),
-    0,
+    m[6] ? parseInt(m[6], 10) : 0,
     0
   );
 }

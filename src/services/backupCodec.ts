@@ -1,13 +1,42 @@
 import appConfig from '../../app.json';
 import { createDefaultSettings, DEFAULT_SCHEDULE_APPEARANCE } from '../constants/gdouTimetable';
-import { PersistedAppData } from '../types/models';
-import { createInitialAppData } from './storageHelpers';
+import {
+  AlarmRule,
+  AppSettings,
+  PersistedAppData,
+  ScheduleWallpaperPreset,
+} from '../types/models';
+import {
+  createInitialAppData,
+  normalizeCampusPreset,
+  normalizeCustomPeriods,
+  normalizeTermArchives,
+  normalizeThemePreference,
+  SCHEMA_VERSION,
+} from './storageHelpers';
 import {
   findForbiddenCredentialKeys,
   sanitizeForZeroRetention,
 } from './zeroRetentionSanitizer';
 
 export const BACKUP_FORMAT_TAG = 'gdou-schedule-backup-v1';
+
+const PORTABLE_WALLPAPER_PRESETS = new Set<ScheduleWallpaperPreset>([
+  'none',
+  'ocean_breeze',
+  'sunset_xiashan',
+  'mist_huguang',
+  'sakura_couple',
+  'deep_sea',
+]);
+
+function normalizePortableWallpaperPreset(raw: unknown): ScheduleWallpaperPreset {
+  if (raw === 'custom_photo') return 'none';
+  if (typeof raw === 'string' && PORTABLE_WALLPAPER_PRESETS.has(raw as ScheduleWallpaperPreset)) {
+    return raw as ScheduleWallpaperPreset;
+  }
+  return 'none';
+}
 
 export interface GdouLocalBackupEnvelope {
   format: typeof BACKUP_FORMAT_TAG;
@@ -26,10 +55,9 @@ export function buildZeroRetentionBackupEnvelope(
     appearance: {
       ...(sanitized.settings.appearance ?? DEFAULT_SCHEDULE_APPEARANCE),
       customBackgroundUri: undefined,
-      wallpaperPreset:
-        sanitized.settings.appearance?.wallpaperPreset === 'custom_photo'
-          ? 'ocean_breeze'
-          : (sanitized.settings.appearance?.wallpaperPreset ?? 'none'),
+      wallpaperPreset: normalizePortableWallpaperPreset(
+        sanitized.settings.appearance?.wallpaperPreset
+      ),
     },
   };
   const envelope: GdouLocalBackupEnvelope = {
@@ -38,6 +66,7 @@ export function buildZeroRetentionBackupEnvelope(
     exportedAtIso: now.toISOString(),
     data: {
       ...sanitized,
+      schemaVersion: SCHEMA_VERSION,
       alarms: sanitized.alarms.map((a) => ({
         ...a,
         notificationId: undefined,
@@ -92,35 +121,60 @@ export function parseAndValidateBackupJson(rawText: string): {
   }
 
   const defaults = createInitialAppData();
+  const defaultSettings = createDefaultSettings();
   const sanitized = sanitizeForZeroRetention(rawData);
-  const mergedSettings = {
-    ...createDefaultSettings(),
-    ...(sanitized.settings ?? {}),
+  const validSettings =
+    sanitized.settings && typeof sanitized.settings === 'object' ? sanitized.settings : undefined;
+  const validAppearance =
+    validSettings?.appearance && typeof validSettings.appearance === 'object'
+      ? validSettings.appearance
+      : undefined;
+  const mergedSettings: AppSettings = {
+    ...defaultSettings,
+    ...(validSettings ?? {}),
+    campusPreset: normalizeCampusPreset(validSettings?.campusPreset, defaultSettings.campusPreset),
+    customPeriods: normalizeCustomPeriods(
+      validSettings?.customPeriods,
+      defaultSettings.customPeriods
+    ),
+    themePreference: normalizeThemePreference(validSettings?.themePreference),
     appearance: {
       ...DEFAULT_SCHEDULE_APPEARANCE,
-      ...(sanitized.settings?.appearance ?? {}),
+      ...(validAppearance ?? {}),
+      customBackgroundUri: undefined,
+      wallpaperPreset: normalizePortableWallpaperPreset(validAppearance?.wallpaperPreset),
     },
-    calendarOverrides: Array.isArray(sanitized.settings?.calendarOverrides)
-      ? sanitized.settings.calendarOverrides
+    calendarOverrides: Array.isArray(validSettings?.calendarOverrides)
+      ? validSettings.calendarOverrides
       : [],
   };
+
+  const importedAlarms: AlarmRule[] = Array.isArray(sanitized.alarms)
+    ? sanitized.alarms
+        .filter((a): a is AlarmRule => Boolean(a && typeof a === 'object'))
+        .map((a) => ({
+          ...a,
+          enabled: false,
+          notificationId: undefined,
+          systemAlarmId: undefined,
+        }))
+    : [];
 
   const normalized: PersistedAppData = {
     ...defaults,
     ...sanitized,
-    schemaVersion: 3,
+    schemaVersion: SCHEMA_VERSION,
     courses: Array.isArray(sanitized.courses) ? sanitized.courses : [],
     exams: Array.isArray(sanitized.exams) ? sanitized.exams : [],
     grades: Array.isArray(sanitized.grades) ? sanitized.grades : [],
-    alarms: Array.isArray(sanitized.alarms) ? sanitized.alarms : [],
+    alarms: importedAlarms,
     coupleSchedule:
-      sanitized.coupleSchedule && Array.isArray(sanitized.coupleSchedule.courses)
+      sanitized.coupleSchedule &&
+      typeof sanitized.coupleSchedule === 'object' &&
+      Array.isArray(sanitized.coupleSchedule.courses)
         ? sanitized.coupleSchedule
         : null,
-    termArchives:
-      sanitized.termArchives && typeof sanitized.termArchives === 'object'
-        ? sanitized.termArchives
-        : {},
+    termArchives: normalizeTermArchives(sanitized.termArchives),
     settings: mergedSettings,
   };
 

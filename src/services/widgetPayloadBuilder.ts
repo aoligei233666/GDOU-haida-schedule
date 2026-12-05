@@ -5,7 +5,8 @@ import {
   getCoursesForDate,
   TodayClassLiveItem,
 } from './academicCalendar';
-import { getCourseTimeSpan } from './scheduleParser';
+import { parseExamIsoLocal } from './examParser';
+import { getCourseTimeSpan, parseLocalDateStrict } from './scheduleParser';
 import { sanitizeForZeroRetention } from './zeroRetentionSanitizer';
 
 export interface NativeWidgetCourseRow {
@@ -104,6 +105,41 @@ function formatFutureDayLabel(
   return overrideBadge ? `${base}(${overrideBadge})` : base;
 }
 
+function resolveWidgetExamMeta(
+  exam: ExamItem
+): { exam: ExamItem; examDate: Date; sortTs: number; endTs: number } | null {
+  const startDt = exam.startIso ? parseExamIsoLocal(exam.startIso) : null;
+  const validStart = startDt && Number.isFinite(startDt.getTime()) ? startDt : null;
+  const endDt = exam.endIso ? parseExamIsoLocal(exam.endIso) : null;
+  const validEnd = endDt && Number.isFinite(endDt.getTime()) ? endDt : null;
+  const strictDate = parseLocalDateStrict(exam.dateText);
+
+  const examDate =
+    strictDate ??
+    (validStart
+      ? new Date(validStart.getFullYear(), validStart.getMonth(), validStart.getDate())
+      : validEnd
+        ? new Date(validEnd.getFullYear(), validEnd.getMonth(), validEnd.getDate())
+        : null);
+  if (!examDate) return null;
+
+  const endTs = validEnd
+    ? validEnd.getTime()
+    : validStart
+      ? validStart.getTime() + 2 * 3600 * 1000
+      : new Date(
+          examDate.getFullYear(),
+          examDate.getMonth(),
+          examDate.getDate(),
+          23,
+          59,
+          59,
+          999
+        ).getTime();
+  const sortTs = validStart ? validStart.getTime() : examDate.getTime();
+  return { exam, examDate, sortTs, endTs };
+}
+
 export function buildNativeWidgetPayload(
   courses: CourseItem[],
   exams: ExamItem[],
@@ -113,16 +149,30 @@ export function buildNativeWidgetPayload(
 ): NativeWidgetPayload {
   const snap = buildTodayLiveSnapshot(courses, settings, now);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const nowMs = now.getTime();
   const upcomingExam = exams
-    .map((e) => ({ e, ts: e.dateText ? Date.parse(`${e.dateText}T00:00:00`) : NaN }))
-    .filter((x) => Number.isFinite(x.ts) && x.ts >= todayStart)
-    .sort((a, b) => a.ts - b.ts)[0];
+    .map((e) => resolveWidgetExamMeta(e))
+    .filter(
+      (x): x is { exam: ExamItem; examDate: Date; sortTs: number; endTs: number } =>
+        Boolean(x && Number.isFinite(x.endTs) && x.endTs >= nowMs)
+    )
+    .sort((a, b) => a.sortTs - b.sortTs)[0];
 
-  const nextExamTitle = upcomingExam ? String(upcomingExam.e.courseName || '').trim() : '';
+  const nextExamTitle = upcomingExam ? String(upcomingExam.exam.courseName || '').trim() : '';
   const nextExamCountdown = upcomingExam
     ? (() => {
-        const d = Math.max(0, Math.round((upcomingExam.ts - todayStart) / 86_400_000));
+        const d = Math.max(
+          0,
+          Math.floor(
+            (Date.UTC(
+              upcomingExam.examDate.getFullYear(),
+              upcomingExam.examDate.getMonth(),
+              upcomingExam.examDate.getDate()
+            ) -
+              Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) /
+              86_400_000
+          )
+        );
         return d === 0 ? '今天考试' : `还有 ${d} 天`;
       })()
     : '';
@@ -189,6 +239,16 @@ export function buildNativeWidgetPayload(
     subline = `下个上课日 ${nextClassDayLabel} · ${firstNext.time} ${firstNext.name}`;
   }
 
+  const activeMatchedCourse = snap.activeCourse
+    ? courses.find((c) => c.id === snap.activeCourse?.id)
+    : undefined;
+  const activeCourseRoom = String(
+    activeMatchedCourse?.customLocation?.trim() ||
+      snap.activeCourse?.location ||
+      activeMatchedCourse?.location ||
+      ''
+  ).trim();
+
   return sanitizeForZeroRetention({
     updatedAtIso: now.toISOString(),
     termLabel: String(termLabel || '海大课表'),
@@ -201,7 +261,7 @@ export function buildNativeWidgetPayload(
     headline,
     subline,
     activeCourseName: String(snap.activeCourse?.name || headline),
-    activeCourseRoom: String(snap.activeCourse?.location || '').trim(),
+    activeCourseRoom,
     activeCourseTime: snap.activeCourse
       ? `${snap.activeCourse.startTime}-${snap.activeCourse.endTime}`
       : '',

@@ -34,11 +34,13 @@ jobs:
       - name: Install dependencies & run offline quality gate
         run: |
           npm ci
+          npm run lint
           npm run typecheck
           npm run verify
 
       - name: Validate required Apple Developer Secrets
         env:
+          EXPO_IOS_BUNDLE_ID: ${{ inputs.bundle_id }}
           IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
           IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
           IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
@@ -50,7 +52,7 @@ jobs:
         run: |
           for v in IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD IOS_PROVISION_PROFILE_BASE64 IOS_WIDGET_PROVISION_PROFILE_BASE64 ASC_API_KEY_ID ASC_API_ISSUER_ID ASC_API_KEY_P8_BASE64 APPLE_TEAM_ID; do
             if [ -z "${!v}" ]; then
-              echo "ERROR: Missing required GitHub Secret: $v (note: GdouScheduleWidgetExtension requires its own App Store Provisioning Profile for ${EXPO_IOS_BUNDLE_ID:-com.aoligei233666.haidaschedule}.widget)"
+              echo "ERROR: Missing required GitHub Secret: $v (note: GdouScheduleWidgetExtension requires its own App Store Provisioning Profile for ${EXPO_IOS_BUNDLE_ID}.widget)"
               exit 1
             fi
           done
@@ -108,29 +110,57 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
-          SCHEME_FILE=$(find *.xcodeproj/xcshareddata/xcschemes -maxdepth 1 -name "*.xcscheme" 2>/dev/null | head -n 1)
-          SCHEME=$([ -n "$SCHEME_FILE" ] && basename "$SCHEME_FILE" .xcscheme || basename "$WORKSPACE" .xcworkspace)
+          PROJ=$(ls -d *.xcodeproj | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          if [ ! -f "$PROJ/xcshareddata/xcschemes/${SCHEME}.xcscheme" ]; then
+            SCHEME_FILE=$(find "$PROJ/xcshareddata/xcschemes" -maxdepth 1 -name "*.xcscheme" ! -name "*Widget*" 2>/dev/null | head -n 1 || true)
+            if [ -n "$SCHEME_FILE" ]; then
+              SCHEME=$(basename "$SCHEME_FILE" .xcscheme)
+            fi
+          fi
 
-          # Configure explicit per-target manual signing so Main App and GdouScheduleWidgetExtension each use their own profile
+          # Configure explicit per-target manual signing via Xcode pbxproj AST so Main App and GdouScheduleWidgetExtension each use their own profile cleanly
           node -e '
             const fs = require("fs");
             const path = require("path");
+            const xcode = require("../node_modules/xcode");
             const projDir = fs.readdirSync(".").find((d) => d.endsWith(".xcodeproj"));
             const pbxPath = path.join(projDir, "project.pbxproj");
-            let pbx = fs.readFileSync(pbxPath, "utf8");
-            const widgetBundle = process.env.EXPO_IOS_BUNDLE_ID + ".widget";
-            const widgetProfile = process.env.WIDGET_PROFILE_NAME;
+            const project = xcode.project(pbxPath);
+            project.parseSync();
+
+            const mainBundle = process.env.EXPO_IOS_BUNDLE_ID;
+            const widgetBundle = mainBundle + ".widget";
             const mainProfile = process.env.PROFILE_NAME;
+            const widgetProfile = process.env.WIDGET_PROFILE_NAME;
             const teamId = process.env.APPLE_TEAM_ID;
-            pbx = pbx.replace(
-              new RegExp(`(PRODUCT_BUNDLE_IDENTIFIER = "${widgetBundle.replace(/\./g, "\\.")}";[\\s\\S]*?)CODE_SIGN_STYLE = Automatic;`, "g"),
-              `$1CODE_SIGN_STYLE = Manual;\n\t\t\t\tDEVELOPMENT_TEAM = "${teamId}";\n\t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "${widgetProfile}";`
-            );
-            pbx = pbx.replace(
-              new RegExp(`(PRODUCT_BUNDLE_IDENTIFIER = "${process.env.EXPO_IOS_BUNDLE_ID.replace(/\./g, "\\.")}";[\\s\\S]*?)(CODE_SIGN_STYLE = Automatic;|DEVELOPMENT_TEAM = [^;]*;)`, "g"),
-              `$1CODE_SIGN_STYLE = Manual;\n\t\t\t\tDEVELOPMENT_TEAM = "${teamId}";\n\t\t\t\tCODE_SIGN_IDENTITY = "Apple Distribution";\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "${mainProfile}";`
-            );
-            fs.writeFileSync(pbxPath, pbx, "utf8");
+
+            const buildConfigs = project.pbxXCBuildConfigurationSection();
+            let updatedMain = 0;
+            let updatedWidget = 0;
+            for (const cfg of Object.values(buildConfigs)) {
+              if (!cfg || typeof cfg !== "object" || !cfg.buildSettings) continue;
+              const rawBid = String(cfg.buildSettings.PRODUCT_BUNDLE_IDENTIFIER || "").replace(/^"|"$/g, "");
+              if (rawBid === mainBundle) {
+                cfg.buildSettings.CODE_SIGN_STYLE = "Manual";
+                cfg.buildSettings.DEVELOPMENT_TEAM = `"${teamId}"`;
+                cfg.buildSettings.CODE_SIGN_IDENTITY = "\"Apple Distribution\"";
+                cfg.buildSettings.PROVISIONING_PROFILE_SPECIFIER = `"${mainProfile}"`;
+                updatedMain += 1;
+              } else if (rawBid === widgetBundle) {
+                cfg.buildSettings.CODE_SIGN_STYLE = "Manual";
+                cfg.buildSettings.DEVELOPMENT_TEAM = `"${teamId}"`;
+                cfg.buildSettings.CODE_SIGN_IDENTITY = "\"Apple Distribution\"";
+                cfg.buildSettings.PROVISIONING_PROFILE_SPECIFIER = `"${widgetProfile}"`;
+                updatedWidget += 1;
+              }
+            }
+            if (updatedMain === 0 || updatedWidget === 0) {
+              console.error(`ERROR: Failed to configure signing configs (main=${updatedMain}, widget=${updatedWidget})`);
+              process.exit(1);
+            }
+            fs.writeFileSync(pbxPath, project.writeSync(), "utf8");
+            console.log(`Configured manual signing: main=${updatedMain} configs, widget=${updatedWidget} configs`);
           '
 
           xcodebuild \

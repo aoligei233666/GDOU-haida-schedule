@@ -277,9 +277,22 @@ export function keepAuthInsideWfw(rawUrl: string, isOffCampusWfw = false): strin
     /^https?:\/\/authserver\.gdou\.edu\.cn(?::(?:80|443))?(\/authserver\/.*)$/i
   );
   if (!bareAuthMatch) return null;
-  // Do not rewrite explicit outer wfw-root portal ticket requests
-  if (trimmed.includes(encodeURIComponent(`${GDOU_WFW_ORIGIN}/`))) {
+  // Do not rewrite explicit outer wfw-root portal ticket requests (encoded upper/lowercase or unencoded)
+  const lowerTrimmed = trimmed.toLowerCase();
+  const encodedWfwRootLower = encodeURIComponent(`${GDOU_WFW_ORIGIN}/`).toLowerCase();
+  if (
+    lowerTrimmed.includes(encodedWfwRootLower) ||
+    /(?:[?&])service=https?(?::\/\/|%3a%2f%2f)wfw\.gdou\.edu\.cn(?:\/|%2f|$|&|#)/i.test(trimmed)
+  ) {
     return null;
+  }
+  try {
+    const serviceParam = new URL(trimmed).searchParams.get('service') || '';
+    if (/^https?:\/\/wfw\.gdou\.edu\.cn(?:\/|$)/i.test(serviceParam.trim())) {
+      return null;
+    }
+  } catch {
+    // Fall through if URL parsing fails
   }
   return `${GDOU_WFW_ORIGIN}${bareAuthMatch[1]}`;
 }

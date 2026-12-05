@@ -10,13 +10,15 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import {
   exportHdSchedulePng,
   readLocalImageAsDataUri,
 } from '../services/nativeWidgetBridge';
 import { buildSchedulePosterHtml } from '../services/schedulePosterBuilder';
-import { COLORS } from '../theme/colors';
+import { AppColorPalette } from '../theme/colors';
+import { useAppTheme } from '../theme/ThemeContext';
 import {
   AppSettings,
   CoupleScheduleProfile,
@@ -45,6 +47,9 @@ export const SchedulePosterModal: React.FC<Props> = ({
   settings,
   onClose,
 }) => {
+  const { colors, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [customPhotoDataUri, setCustomPhotoDataUri] = useState<string | null>(null);
   const [loadingPhoto, setLoadingPhoto] = useState(false);
   const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
@@ -88,6 +93,7 @@ export const SchedulePosterModal: React.FC<Props> = ({
       viewMode,
       settings,
       customPhotoDataUri,
+      appIsDark: isDark,
     });
   }, [
     visible,
@@ -99,6 +105,7 @@ export const SchedulePosterModal: React.FC<Props> = ({
     viewMode,
     settings,
     customPhotoDataUri,
+    isDark,
   ]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
@@ -144,18 +151,22 @@ export const SchedulePosterModal: React.FC<Props> = ({
       <View style={styles.root}>
         <View style={styles.header}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle}>导出高清课表图 · 第 {selectedWeek} 周</Text>
-            <Text style={styles.headerSub}>1240×2160 高清 PNG · 完整展示全部 12 节</Text>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              导出高清课表图 · 第 {selectedWeek} 周
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              1240×2160 高清 PNG · 完整展示全部 12 节
+            </Text>
           </View>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={10}>
-            <Ionicons name="close" size={24} color={COLORS.textSecondary} />
+            <Ionicons name="close" size={24} color={colors.textSecondary} />
           </TouchableOpacity>
         </View>
 
         <View style={styles.previewArea}>
           {loadingPhoto || !posterHtml ? (
             <View style={styles.center}>
-              <ActivityIndicator size="large" color={COLORS.oceanPrimary} />
+              <ActivityIndicator size="large" color={colors.oceanPrimary} />
               <Text style={styles.loadingText}>正在渲染高清课表图...</Text>
             </View>
           ) : (
@@ -169,7 +180,7 @@ export const SchedulePosterModal: React.FC<Props> = ({
           )}
         </View>
 
-        <View style={styles.footer}>
+        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom + 12, 16) }]}>
           {Platform.OS === 'android' && (
             <TouchableOpacity
               style={[styles.primaryBtn, (!posterDataUrl || exporting) && styles.btnDisabled]}
@@ -177,10 +188,10 @@ export const SchedulePosterModal: React.FC<Props> = ({
               onPress={() => void handleExport('gallery')}
             >
               {exporting ? (
-                <ActivityIndicator color={COLORS.white} />
+                <ActivityIndicator color={colors.white} />
               ) : (
                 <>
-                  <Ionicons name="download-outline" size={18} color={COLORS.white} />
+                  <Ionicons name="download-outline" size={18} color={colors.white} />
                   <Text style={styles.primaryBtnText}>直接保存到相册</Text>
                 </>
               )}
@@ -197,7 +208,13 @@ export const SchedulePosterModal: React.FC<Props> = ({
             <Ionicons
               name="share-outline"
               size={18}
-              color={Platform.OS === 'android' ? COLORS.oceanDeep : COLORS.white}
+              color={
+                Platform.OS === 'android'
+                  ? isDark
+                    ? colors.oceanPrimary
+                    : colors.oceanDeep
+                  : colors.white
+              }
             />
             <Text
               style={
@@ -213,54 +230,68 @@ export const SchedulePosterModal: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0F172A' },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingTop: Platform.OS === 'ios' ? 18 : 16,
-    paddingBottom: 12,
-    backgroundColor: COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  headerTitle: { fontSize: 17, fontWeight: '700', color: COLORS.oceanDeep },
-  headerSub: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
-  closeBtn: { padding: 4 },
-  previewArea: { flex: 1, backgroundColor: '#0F172A' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  loadingText: { fontSize: 13, color: '#CBD5E1' },
-  footer: {
-    flexDirection: 'row',
-    gap: 10,
-    padding: 14,
-    backgroundColor: COLORS.surface,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-  },
-  primaryBtn: {
-    flex: 1,
-    backgroundColor: COLORS.oceanPrimary,
-    borderRadius: 12,
-    paddingVertical: 13,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  primaryBtnText: { fontSize: 14, fontWeight: '700', color: COLORS.white },
-  secondaryBtn: {
-    flex: 1,
-    backgroundColor: COLORS.oceanLight,
-    borderRadius: 12,
-    paddingVertical: 13,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  secondaryBtnText: { fontSize: 14, fontWeight: '700', color: COLORS.oceanDeep },
-  btnDisabled: { opacity: 0.5 },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: '#0F172A' },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 18,
+      paddingTop: Platform.OS === 'ios' ? 18 : 16,
+      paddingBottom: 12,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+      gap: 8,
+    },
+    headerTitle: {
+      fontSize: 17,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    headerSub: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
+    closeBtn: { padding: 4 },
+    previewArea: { flex: 1, backgroundColor: '#0F172A' },
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
+    loadingText: { fontSize: 13, color: '#CBD5E1' },
+    footer: {
+      flexDirection: 'row',
+      gap: 10,
+      paddingHorizontal: 14,
+      paddingTop: 14,
+      backgroundColor: colors.surface,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+    },
+    primaryBtn: {
+      flex: 1,
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      borderRadius: 12,
+      paddingVertical: 13,
+      paddingHorizontal: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+    },
+    primaryBtnText: { fontSize: 14, fontWeight: '700', color: colors.white, flexShrink: 1 },
+    secondaryBtn: {
+      flex: 1,
+      backgroundColor: colors.oceanLight,
+      borderRadius: 12,
+      paddingVertical: 13,
+      paddingHorizontal: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+    },
+    secondaryBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: isDark ? colors.oceanPrimary : colors.oceanDeep,
+      flexShrink: 1,
+    },
+    btnDisabled: { opacity: 0.5 },
+  });

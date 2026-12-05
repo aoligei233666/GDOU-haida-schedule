@@ -5,14 +5,23 @@ import {
   CourseItem,
   ExamItem,
 } from '../types/models';
+import { parseExamIsoLocal } from './examParser';
 import {
-  computeTermWeek,
+  computeRawTermWeek,
   CourseWallClockOccurrence,
   getCourseTimeSpan,
   getDateForWeekAndDay,
   isCourseSchedulable,
   parseLocalDateStrict,
 } from './scheduleParser';
+
+function diffCalendarDaysUtc(from: Date, to: Date): number {
+  return Math.floor(
+    (Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) -
+      Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) /
+      86_400_000
+  );
+}
 
 /**
  * Built-in 2025–2027 Chinese legal holidays & common university makeup-day presets.
@@ -111,7 +120,7 @@ export function resolveEffectiveScheduleDate(
   const dateStr = formatIsoLocalDate(date);
   const rawDow = date.getDay();
   const naturalDayOfWeek = rawDow === 0 ? 7 : rawDow;
-  const naturalWeek = computeTermWeek(termStartDate, date);
+  const naturalWeek = computeRawTermWeek(termStartDate, date);
 
   const overrides = getEffectiveCalendarOverrides(userOverrides);
   const override = overrides.find((o) => o.date === dateStr) ?? null;
@@ -401,7 +410,7 @@ export function buildTodayLiveSnapshot(
     return {
       id: c.id,
       name: c.name,
-      location: c.location,
+      location: c.customLocation?.trim() || c.location,
       teacher: c.teacher,
       startSection: c.startSection,
       endSection: c.endSection,
@@ -488,6 +497,41 @@ export interface GdouCalendarCountdown {
   tone: 'ocean' | 'amber' | 'emerald' | 'coral';
 }
 
+function resolveUpcomingExamMeta(
+  exam: ExamItem
+): { exam: ExamItem; examDate: Date; sortTs: number; endTs: number } | null {
+  const startDt = exam.startIso ? parseExamIsoLocal(exam.startIso) : null;
+  const validStart = startDt && Number.isFinite(startDt.getTime()) ? startDt : null;
+  const endDt = exam.endIso ? parseExamIsoLocal(exam.endIso) : null;
+  const validEnd = endDt && Number.isFinite(endDt.getTime()) ? endDt : null;
+  const strictDate = parseLocalDateStrict(exam.dateText);
+
+  const examDate =
+    strictDate ??
+    (validStart
+      ? new Date(validStart.getFullYear(), validStart.getMonth(), validStart.getDate())
+      : validEnd
+        ? new Date(validEnd.getFullYear(), validEnd.getMonth(), validEnd.getDate())
+        : null);
+  if (!examDate) return null;
+
+  const endTs = validEnd
+    ? validEnd.getTime()
+    : validStart
+      ? validStart.getTime() + 2 * 3600 * 1000
+      : new Date(
+          examDate.getFullYear(),
+          examDate.getMonth(),
+          examDate.getDate(),
+          23,
+          59,
+          59,
+          999
+        ).getTime();
+  const sortTs = validStart ? validStart.getTime() : examDate.getTime();
+  return { exam, examDate, sortTs, endTs };
+}
+
 export function buildGdouCalendarCountdowns(
   termStartDate: string,
   totalWeeks: number,
@@ -501,25 +545,29 @@ export function buildGdouCalendarCountdowns(
 } {
   const startDt = parseLocalDateStrict(termStartDate) ?? new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const rawWeek = computeTermWeek(termStartDate, now);
+  const rawWeek = computeRawTermWeek(termStartDate, now);
   const currentWeek = Math.min(totalWeeks, Math.max(1, rawWeek));
   const totalDays = Math.max(7, totalWeeks * 7);
-  const elapsedDays = Math.max(0, Math.floor((todayStart.getTime() - startDt.getTime()) / 86_400_000));
+  const elapsedDays = Math.max(0, diffCalendarDaysUtc(startDt, todayStart));
   const progressPercent = Math.min(100, Math.max(0, Math.round((elapsedDays / totalDays) * 100)));
 
   const countdowns: GdouCalendarCountdown[] = [];
 
-  // 1) Nearest upcoming exam
+  // 1) Nearest upcoming exam (excludes exams that have already ended earlier today)
+  const nowMs = now.getTime();
   const upcomingExams = exams
-    .map((e) => ({ e, dt: parseLocalDateStrict(e.dateText) }))
-    .filter((x): x is { e: ExamItem; dt: Date } => Boolean(x.dt && x.dt.getTime() >= todayStart.getTime()))
-    .sort((a, b) => a.dt.getTime() - b.dt.getTime());
+    .map((e) => resolveUpcomingExamMeta(e))
+    .filter(
+      (x): x is { exam: ExamItem; examDate: Date; sortTs: number; endTs: number } =>
+        Boolean(x && Number.isFinite(x.endTs) && x.endTs >= nowMs)
+    )
+    .sort((a, b) => a.sortTs - b.sortTs);
   if (upcomingExams.length > 0) {
     const first = upcomingExams[0];
-    const daysLeft = Math.round((first.dt.getTime() - todayStart.getTime()) / 86_400_000);
+    const daysLeft = Math.max(0, diffCalendarDaysUtc(todayStart, first.examDate));
     countdowns.push({
-      label: `最近考试 · ${first.e.courseName}`,
-      dateStr: first.e.dateText,
+      label: `最近考试 · ${first.exam.courseName}`,
+      dateStr: first.exam.dateText || formatIsoLocalDate(first.examDate),
       daysLeft,
       tone: 'coral',
     });
@@ -528,12 +576,12 @@ export function buildGdouCalendarCountdowns(
   // 2) End of teaching term / vacation estimate
   const termEnd = new Date(startDt);
   termEnd.setDate(startDt.getDate() + totalWeeks * 7 - 1);
-  if (termEnd.getTime() >= todayStart.getTime()) {
-    const daysLeft = Math.round((termEnd.getTime() - todayStart.getTime()) / 86_400_000);
+  const termDaysLeft = diffCalendarDaysUtc(todayStart, termEnd);
+  if (termDaysLeft >= 0) {
     countdowns.push({
       label: '本学期结束（放假参考）',
       dateStr: formatIsoLocalDate(termEnd),
-      daysLeft,
+      daysLeft: termDaysLeft,
       tone: 'emerald',
     });
   }
@@ -542,11 +590,11 @@ export function buildGdouCalendarCountdowns(
   const overrides = getEffectiveCalendarOverrides(userOverrides);
   const nextHoliday = overrides.find((o) => {
     const dt = parseLocalDateStrict(o.date);
-    return dt && dt.getTime() >= todayStart.getTime() && o.kind !== 'makeup';
+    return dt && diffCalendarDaysUtc(todayStart, dt) >= 0 && o.kind !== 'makeup';
   });
   if (nextHoliday) {
     const dt = parseLocalDateStrict(nextHoliday.date)!;
-    const daysLeft = Math.round((dt.getTime() - todayStart.getTime()) / 86_400_000);
+    const daysLeft = diffCalendarDaysUtc(todayStart, dt);
     countdowns.push({
       label: nextHoliday.label,
       dateStr: nextHoliday.date,

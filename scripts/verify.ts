@@ -1061,7 +1061,7 @@ async function run() {
   const ics2 = buildGdouIcsContent(sample.courses, sample.exams, settings, sample.termLabel, fixedNow);
   assert.equal(ics1, ics2, 'Deterministic ICS UIDs must be stable across repeated exports');
   assert.ok(ics1.startsWith('BEGIN:VCALENDAR'));
-  assert.ok(ics1.endsWith('END:VCALENDAR'));
+  assert.ok(ics1.endsWith('END:VCALENDAR\r\n'), 'RFC 5545 requires trailing CRLF after END:VCALENDAR');
   assert.ok(ics1.includes('DTSTAMP:20261123T020000Z'), 'DTSTAMP must be UTC ending with Z');
   assert.ok(!ics1.includes('\uFFFD'), 'Folded UTF-8 must not contain broken characters');
   const encoder = new TextEncoder();
@@ -1201,7 +1201,11 @@ async function run() {
     process.env.EXPO_PUBLIC_APP_DISTRIBUTION = 'testflight';
     const tfCfg = dynamicConfigFn();
     assert.equal(tfCfg.expo.ios.bundleIdentifier, 'com.aoligei233666.haidaschedule');
-    assert.equal(tfCfg.expo.ios.infoPlist.LSApplicationQueriesSchemes, undefined);
+    assert.deepEqual(
+      tfCfg.expo.ios.infoPlist.LSApplicationQueriesSchemes,
+      ['clock-alarm', 'shortcuts'],
+      'TestFlight mode must strip sideload schemes while preserving Apple clock-alarm and shortcuts'
+    );
     assert.equal(tfCfg.expo.ios.infoPlist.NSUserTrackingUsageDescription, undefined);
     assert.equal(tfCfg.expo.ios.infoPlist.ITSAppUsesNonExemptEncryption, false);
   } finally {

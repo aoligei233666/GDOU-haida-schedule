@@ -286,7 +286,7 @@ export const CourseEditAndTodoSection: React.FC<Props> = ({
               <View style={styles.colorRow}>
                 {coursePalette.map((swatch, idx) => {
                   const selected =
-                    (customColorIndex ?? course.colorIndex) % coursePalette.length === idx;
+                    Math.abs(customColorIndex ?? course.colorIndex) % coursePalette.length === idx;
                   return (
                     <TouchableOpacity
                       key={idx}

@@ -1,8 +1,10 @@
 import {
+  CalendarDayOverride,
   CourseItem,
   PeriodTime,
   ScheduleViewMode,
 } from '../types/models';
+import { resolveEffectiveScheduleDate } from './academicCalendar';
 import { getCourseTimeSpan, isCourseSchedulable } from './scheduleParser';
 
 export interface AnnotatedCourse {
@@ -268,6 +270,9 @@ export function computeCoupleScheduleInsights(options: {
   currentWeek: number;
   periods: PeriodTime[];
   now?: Date;
+  termStartDate?: string;
+  totalWeeks?: number;
+  calendarOverrides?: CalendarDayOverride[];
 }): CoupleScheduleInsights {
   const {
     myCourses,
@@ -277,6 +282,9 @@ export function computeCoupleScheduleInsights(options: {
     currentWeek,
     periods,
     now = new Date(),
+    termStartDate,
+    totalWeeks = 20,
+    calendarOverrides,
   } = options;
 
   const myWeek = myCourses.filter((c) => isCourseSchedulable(c) && c.weeks.includes(selectedWeek));
@@ -309,8 +317,8 @@ export function computeCoupleScheduleInsights(options: {
           if (m.name.trim() === t.name.trim()) {
             togetherSessionsCount += 1;
           } else {
-            const b1 = extractBuildingPrefix(m.location);
-            const b2 = extractBuildingPrefix(t.location);
+            const b1 = extractBuildingPrefix(m.customLocation?.trim() || m.location);
+            const b2 = extractBuildingPrefix(t.customLocation?.trim() || t.location);
             if (b1 && b1 === b2) {
               sameBuildingSessionsCount += 1;
             }
@@ -355,47 +363,77 @@ export function computeCoupleScheduleInsights(options: {
     }
   }
 
-  // Live real-time status for currentWeek + today
+  // Live real-time status for today (respecting holidays & makeup-day calendar overrides when termStartDate provided)
   const rawDow = now.getDay();
-  const todayDow = rawDow === 0 ? 7 : rawDow;
+  const fallbackDow = rawDow === 0 ? 7 : rawDow;
+  const resolvedToday = termStartDate
+    ? resolveEffectiveScheduleDate(now, termStartDate, totalWeeks, calendarOverrides)
+    : null;
+  const isTodayHoliday = Boolean(resolvedToday?.isHoliday);
+  const isTodayOutOfTerm = Boolean(
+    resolvedToday && (resolvedToday.effectiveWeek < 1 || resolvedToday.effectiveWeek > totalWeeks)
+  );
+  const effectiveTodayWeek = resolvedToday ? resolvedToday.effectiveWeek : currentWeek;
+  const effectiveTodayDow = resolvedToday ? resolvedToday.effectiveDayOfWeek : fallbackDow;
   const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(
     2,
     '0'
   )}`;
 
-  const myTodayActive = myCourses
-    .filter((c) => isCourseSchedulable(c) && c.weeks.includes(currentWeek) && c.dayOfWeek === todayDow)
-    .find((c) => {
-      const span = getCourseTimeSpan(c, periods);
-      return hhmm >= span.startText && hhmm <= span.endText;
-    });
+  const myTodayActive =
+    isTodayHoliday || isTodayOutOfTerm
+      ? undefined
+      : myCourses
+          .filter(
+            (c) =>
+              isCourseSchedulable(c) &&
+              c.weeks.includes(effectiveTodayWeek) &&
+              c.dayOfWeek === effectiveTodayDow
+          )
+          .find((c) => {
+            const span = getCourseTimeSpan(c, periods);
+            return hhmm >= span.startText && hhmm <= span.endText;
+          });
 
-  const taTodayActive = partnerCourses
-    .filter((c) => isCourseSchedulable(c) && c.weeks.includes(currentWeek) && c.dayOfWeek === todayDow)
-    .find((c) => {
-      const span = getCourseTimeSpan(c, periods);
-      return hhmm >= span.startText && hhmm <= span.endText;
-    });
+  const taTodayActive =
+    isTodayHoliday || isTodayOutOfTerm
+      ? undefined
+      : partnerCourses
+          .filter(
+            (c) =>
+              isCourseSchedulable(c) &&
+              c.weeks.includes(effectiveTodayWeek) &&
+              c.dayOfWeek === effectiveTodayDow
+          )
+          .find((c) => {
+            const span = getCourseTimeSpan(c, periods);
+            return hhmm >= span.startText && hhmm <= span.endText;
+          });
 
   const displayName = partnerName.trim() || 'TA';
+  const myRoom = myTodayActive ? myTodayActive.customLocation?.trim() || myTodayActive.location : '';
+  const taRoom = taTodayActive ? taTodayActive.customLocation?.trim() || taTodayActive.location : '';
   let liveHeadline = '';
   let liveSubline = '';
 
-  if (myTodayActive && taTodayActive) {
+  if (isTodayHoliday) {
+    liveHeadline = `🎉 今日${resolvedToday?.override?.label || '法定节假日'} · 两人放假中`;
+    liveSubline = `第 ${selectedWeek} 周工作日共有 ${sharedFreeBlocks.length} 个双人共同空闲大节`;
+  } else if (myTodayActive && taTodayActive) {
     if (myTodayActive.name.trim() === taTodayActive.name.trim()) {
       liveHeadline = `💞 正在同堂上《${myTodayActive.name}》`;
-      liveSubline = `教室：${myTodayActive.location}`;
+      liveSubline = `教室：${myRoom}`;
     } else {
       liveHeadline = `📖 两人都在上课中`;
-      liveSubline = `我：《${myTodayActive.name}》(${myTodayActive.location}) · ${displayName}：《${taTodayActive.name}》(${taTodayActive.location})`;
+      liveSubline = `我：《${myTodayActive.name}》(${myRoom}) · ${displayName}：《${taTodayActive.name}》(${taRoom})`;
     }
   } else if (myTodayActive && !taTodayActive) {
     liveHeadline = `📚 我在上《${myTodayActive.name}》· ${displayName} 当前没课`;
-    liveSubline = `我的教室：${myTodayActive.location} · 下课可找 ${displayName} 汇合`;
+    liveSubline = `我的教室：${myRoom} · 下课可找 ${displayName} 汇合`;
   } else if (!myTodayActive && taTodayActive) {
     const span = getCourseTimeSpan(taTodayActive, periods);
     liveHeadline = `🌸 ${displayName} 在上《${taTodayActive.name}》· 我当前空闲`;
-    liveSubline = `${displayName} 将于 ${span.endText} 下课（@${taTodayActive.location}），可提前去接下课`;
+    liveSubline = `${displayName} 将于 ${span.endText} 下课（@${taRoom}），可提前去接下课`;
   } else {
     liveHeadline = `✨ 当前我和 ${displayName} 都没课`;
     liveSubline = `第 ${selectedWeek} 周工作日共有 ${sharedFreeBlocks.length} 个双人共同空闲大节`;

@@ -40,28 +40,28 @@ export function buildCampusMirrorDownloadUrls(githubUrl: string): string[] {
 }
 
 /**
- * Concise summary of current v2.0.1 improvements & bug fixes shown directly in Settings -> Update Card.
+ * Concise summary of current v2.0.2 improvements & bug fixes shown directly in Settings -> Update Card.
  */
 export const CURRENT_VERSION_HIGHLIGHTS: string[] = [
-  '深色模式全页面卡片精修：课表页今日课程横幅、考试页卡片与手动录入弹窗、绩点页总览/培养方案/成绩明细卡片及闹钟日历页全面切换深色海蓝表面，告别夜间残留白底',
-  '窄屏布局打磨：优化 360dp 窄屏开启情侣课表后顶部「我的 / 情侣同屏 / 伴侣」三段切换胶囊比例，消除「情侣同屏」两行折行',
-  '支持 v2.0.0 无损免安装软件内热更新（保持 Runtime v4，Ed25519 验签 + SHA-256 校验，秒级原地生效）',
-  '完整继承 v2.0.0 核心特性：节假日/调休全链路贯通、多学期归档、课程编辑与作业 DDL、脱敏成绩单导出、零凭据全量备份与双端小组件深链直达',
+  'iPhone 与全量深色模式彻底闭环：补齐设置页、课程详情、教务同步、热更新及全部 7 个工具/外观/情侣弹窗的深色主题与原生 UIWindow 风格同步，接入 LaunchScreen 平滑过渡并消除情侣模式灵动岛顶部色差',
+  'iOS 键盘、安全区与小屏交互精修：全量弹窗补齐 KeyboardAvoidingView 与底部 Home Indicator 安全区留白，修复 iOS 连续 Modal 切换丢弹窗问题、窄屏周网格/按钮折行与课表海报导出顶部裁切',
+  '原生 iOS/Android 内核深度加固：修复 iOS OTA 热重载双运行时与容器迁移失效，锁护 URLProtocol 并发安全与登出清 Cookie 链路，升级小组件/灵动岛实时倒计时与后台刷新，修复过期一次性 AlarmKit 闹钟误转循环',
+  '教务解析、校历、闹钟与 OTA 安全全面修复：修复 pre-term 假期周次、单双周括号解析、空教室/成绩去重、调休闹钟与日历冲突、OTA 版本防回放/防降级校验与全量零留存脱敏加固',
 ];
 
 export function getPlatformVersionHighlights(platformOs: string): string[] {
   if (platformOs === 'android') {
     return [
-      '全页面深色模式卡片精修：课表今日横幅、考试页、绩点页与闹钟日历页内部卡片、标签与输入弹窗全部适配低眩光深蓝主题',
-      '窄屏情侣切换胶囊优化：修复「情侣同屏」按钮在小屏手机上折行问题',
-      '保持 Runtime v4 兼容，v2.0.0 用户可直接在应用内通过 Ed25519 验签热更新秒级升级',
+      '全应用深色模式与小屏精修：设置页与全部弹窗彻底切换深色海洋配色，优化窄屏按钮与键盘防遮挡体验，修复海报导出顶部裁切',
+      'Android 原生组件与权限加固：新增纯白单色状态栏通知图标、加固相册选择器与 MediaStore 清理、优化系统时钟批量写入与一周滚动挂件周次同步',
+      '教务解析、校历与安全加固：修复假期/调休边界、单双周与成绩去重、OTA 防降级校验与串行注销清 Cookie（保持 Runtime v4 支持旧版热更新）',
     ];
   }
   if (platformOs === 'ios') {
     return [
-      '全页面深色模式卡片精修：课表今日横幅、考试页、绩点页与闹钟日历页内部卡片、标签与弹窗全部适配低眩光深蓝主题',
-      '窄屏情侣切换胶囊优化：修复「情侣同屏」按钮在小屏 iPhone 上折行问题',
-      '保持 Runtime v4 兼容，已安装 v2.0.0 的 iOS 设备可直接免重签软件内热更新秒级升级',
+      'iPhone 深色模式、灵动岛安全区与 Modal 全面修复：所有页面与弹窗统一深色主题并联动原生键盘/Alert 深色外观，修复连续弹窗切换、窄屏周选择器和海报裁切',
+      'iOS 原生 OTA / 网络 / 挂件 / 灵动岛内核升级：采用 RCTReloadCommand 干净重载消除双运行时，URLProtocol 全锁防护，小组件/灵动岛新增动态倒计时与常亮屏适配，修复 AlarmKit 过期一次性闹钟',
+      '教务解析、校历、零留存与 OTA 防回放加固（保持 Runtime v4 兼容，建议新装 v2.0.2 IPA 获取全部原生修复）',
     ];
   }
   return CURRENT_VERSION_HIGHLIGHTS;
@@ -106,7 +106,8 @@ export interface UpdateCheckResult {
 }
 
 /**
- * Strictly validate that any external release/download link belongs to official GitHub HTTPS origins.
+ * Strictly validate that any external release/download link belongs to official GitHub HTTPS origins
+ * (and for `github.com`, strictly under the official `aoligei233666/GDOU-haida-schedule` repository).
  */
 export function isTrustedGithubReleaseUrl(rawUrl?: string | null): boolean {
   const trimmed = String(rawUrl ?? '').trim();
@@ -115,8 +116,10 @@ export function isTrustedGithubReleaseUrl(rawUrl?: string | null): boolean {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase();
+    if (host === 'github.com') {
+      return parsed.pathname.toLowerCase().startsWith('/aoligei233666/gdou-haida-schedule/');
+    }
     return (
-      host === 'github.com' ||
       host === 'objects.githubusercontent.com' ||
       host === 'release-assets.githubusercontent.com'
     );
@@ -134,12 +137,16 @@ export function normalizeVersionTag(raw: string): string {
 
 /**
  * Semver comparator returning 1 if a > b, -1 if a < b, 0 if equal.
- * Supports leading `v`, arbitrary patch segments, and prerelease tags (e.g. `1.4.0-beta.1 < 1.4.0`).
+ * Strips `+build` metadata, splits prerelease at the first `-`, and compares
+ * dot-separated numeric prerelease identifiers numerically (e.g. `beta.10 > beta.2`).
  */
 export function compareSemver(aRaw: string, bRaw: string): number {
   const parse = (input: string) => {
     const cleaned = normalizeVersionTag(input);
-    const [core, pre = ''] = cleaned.split('-', 2);
+    const withoutBuild = cleaned.split('+', 1)[0];
+    const dashIdx = withoutBuild.indexOf('-');
+    const core = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+    const pre = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : '';
     const parts = core
       .split('.')
       .map((n) => parseInt(n.replace(/[^\d]/g, ''), 10))
@@ -160,7 +167,29 @@ export function compareSemver(aRaw: string, bRaw: string): number {
   if (!a.pre && !b.pre) return 0;
   if (!a.pre && b.pre) return 1;
   if (a.pre && !b.pre) return -1;
-  return a.pre.localeCompare(b.pre) > 0 ? 1 : a.pre.localeCompare(b.pre) < 0 ? -1 : 0;
+
+  const aIds = a.pre.split('.');
+  const bIds = b.pre.split('.');
+  const preLen = Math.max(aIds.length, bIds.length);
+  for (let i = 0; i < preLen; i++) {
+    if (i >= aIds.length) return -1;
+    if (i >= bIds.length) return 1;
+    const ai = aIds[i];
+    const bi = bIds[i];
+    if (ai === bi) continue;
+    const aIsNum = /^\d+$/.test(ai);
+    const bIsNum = /^\d+$/.test(bi);
+    if (aIsNum && bIsNum) {
+      const av = Number(ai);
+      const bv = Number(bi);
+      if (av !== bv) return av > bv ? 1 : -1;
+      continue;
+    }
+    if (aIsNum && !bIsNum) return -1;
+    if (!aIsNum && bIsNum) return 1;
+    return ai > bi ? 1 : -1;
+  }
+  return 0;
 }
 
 /**
@@ -347,6 +376,11 @@ async function fallbackCheckViaAltStoreSource(
   const candidates = [IOS_ALTSTORE_SOURCE_URL, ...buildCampusMirrorDownloadUrls(IOS_ALTSTORE_SOURCE_URL)];
   let resp: Response | null = null;
   for (const url of candidates) {
+    if (options.signal?.aborted) {
+      const abortErr = new Error('已取消检查更新');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     try {
       const attempt = await fetchGithubJson(url, currentVersion, {
         ...options,
@@ -356,7 +390,10 @@ async function fallbackCheckViaAltStoreSource(
         resp = attempt;
         break;
       }
-    } catch {
+    } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       // Try next mirror candidate
     }
   }
@@ -437,6 +474,9 @@ export async function checkForAppUpdate(
   try {
     latestResp = await fetchGithubJson(GITHUB_LATEST_RELEASE_API_URL, currentVersion, options);
   } catch (networkErr) {
+    if (options.signal?.aborted || (networkErr instanceof Error && networkErr.name === 'AbortError')) {
+      throw networkErr;
+    }
     // On campus NAT/firewall timeout, try AltStore source + campus mirrors before surfacing error
     const fallback = await fallbackCheckViaAltStoreSource(currentVersion, platformOs, options);
     if (fallback) {

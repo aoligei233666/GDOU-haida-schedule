@@ -68,7 +68,7 @@
 ```text
 GDOU-haida-schedule/
 ├── App.tsx                             # 应用主入口、ThemeProvider、gdouschedule:// 深链与 5 Tab 导航
-├── app.json                            # 单一版本号来源 (2.0.1) 与 Expo 插件配置
+├── app.json                            # 单一版本号来源 (2.0.2) 与 Expo 插件配置
 ├── campus-calendar.json                # 2025–2028 海大校历与法定调休云端静态配置（免发版更新）
 ├── altstore-source.json                # iOS 软件源（CI 发版自动同步精确 IPA 字节数）
 ├── modules/

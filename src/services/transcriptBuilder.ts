@@ -1,4 +1,5 @@
 import { GpaSummary, GradeItem } from '../types/models';
+import { resolveGradeTermKey } from './gradeParser';
 
 function csvCell(value: unknown): string {
   const s = String(value ?? '').replace(/\r\n|\r|\n/g, ' ');
@@ -34,7 +35,7 @@ export function buildSanitizedTranscriptCsv(grades: GradeItem[], summary: GpaSum
   );
 
   const sorted = [...grades].sort(
-    (a, b) => b.termKey.localeCompare(a.termKey) || b.credit - a.credit
+    (a, b) => resolveGradeTermKey(b).localeCompare(resolveGradeTermKey(a)) || b.credit - a.credit
   );
 
   for (const g of sorted) {
@@ -46,7 +47,7 @@ export function buildSanitizedTranscriptCsv(grades: GradeItem[], summary: GpaSum
         : '';
     rows.push(
       [
-        g.termKey,
+        resolveGradeTermKey(g),
         g.courseCode,
         g.courseName,
         g.courseCategory,
@@ -66,8 +67,8 @@ export function buildSanitizedTranscriptCsv(grades: GradeItem[], summary: GpaSum
 
   rows.push('');
   rows.push(['汇总指标', '数值'].map(csvCell).join(','));
-  rows.push(['总平均绩点 GPA', summary.weightedGpa.toFixed(3)].map(csvCell).join(','));
-  rows.push(['必修课 GPA', summary.requiredGpa.toFixed(3)].map(csvCell).join(','));
+  rows.push(['总平均绩点 GPA', summary.weightedGpa.toFixed(2)].map(csvCell).join(','));
+  rows.push(['必修课 GPA', summary.requiredGpa.toFixed(2)].map(csvCell).join(','));
   rows.push(['加权平均分', summary.weightedAvgScore.toFixed(2)].map(csvCell).join(','));
   rows.push(
     ['已获学分 / 修读学分', `${summary.totalCreditsEarned} / ${summary.totalCreditsAttempted}`]
@@ -97,7 +98,7 @@ export function buildSanitizedTranscriptText(grades: GradeItem[], summary: GpaSu
       `【${term.termKey}】GPA ${term.weightedGpa.toFixed(2)} · 均分 ${term.weightedAvgScore.toFixed(1)} · 学分 ${term.creditsEarned}/${term.creditsAttempted}`
     );
     const termCourses = grades
-      .filter((g) => g.termKey === term.termKey)
+      .filter((g) => resolveGradeTermKey(g) === term.termKey)
       .sort((a, b) => b.credit - a.credit);
     for (const g of termCourses) {
       const est = g.gpaEstimated ? '(估)' : '';

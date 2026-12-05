@@ -29,7 +29,6 @@ import {
   arrayBufferToBase64,
   buildHeadersWithOptionalNativeControl,
   clearPendingMfaSecret,
-  createAbortError,
   createBoundedSyncController,
   encodeFormBody,
   extractAuthError,
@@ -38,7 +37,6 @@ import {
   fetchWithTimeout,
   isAccountLockedMessage,
   isNativeMobileRuntime,
-  sleepAbortable,
 } from './auth/httpClient';
 import { pullAllJwData } from './auth/jwDataClient';
 import {
@@ -205,11 +203,11 @@ export async function prepareGdouAuthSession(
   // `WFWSESSID` (Path=/), `JSESSIONID` & `route` (Path=/authserver) and authenticates straight into
   // `jw.gdou.edu.cn` via campus `GDOU_JW_SSO_SERVICE` in ONE single login (ZERO wfw portal detour,
   // ZERO second password, ZERO second MFA).
-  const serviceUrl = isWebVpn
+  let serviceUrl = isWebVpn
     ? GDOU_JW_SSO_SERVICE
     : extractServiceUrl(netHtml) || GDOU_JW_SSO_SERVICE;
-  const authOrigin = isWebVpn ? GDOU_WFW_ORIGIN : GDOU_AUTH_ORIGIN;
-  const authLoginUrl = `${authOrigin}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(serviceUrl)}`;
+  let authOrigin = isWebVpn ? GDOU_WFW_ORIGIN : GDOU_AUTH_ORIGIN;
+  let authLoginUrl = `${authOrigin}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(serviceUrl)}`;
 
   let authResp = await fetchWithTimeout(
     authLoginUrl,
@@ -254,6 +252,20 @@ export async function prepareGdouAuthSession(
     if (extractHiddenInput(primeHtml, 'pwdEncryptSalt')) {
       authResp = primeResp;
       authHtml = primeHtml;
+      const primeFinalUrl = (primeResp.url || '').trim();
+      if (extractSafeHostname(primeFinalUrl) === 'authserver.gdou.edu.cn') {
+        authOrigin = GDOU_AUTH_ORIGIN;
+        try {
+          const parsedPrime = new URL(primeFinalUrl);
+          const primeSvc = parsedPrime.searchParams.get('service');
+          if (primeSvc) {
+            serviceUrl = primeSvc;
+          }
+        } catch {
+          // Keep existing serviceUrl if URL parsing fails
+        }
+        authLoginUrl = `${authOrigin}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(serviceUrl)}`;
+      }
     }
   }
 
@@ -417,11 +429,12 @@ export async function fetchGdouCaptchaImage(
     { ...options, timeoutMs: options.timeoutMs ?? 12_000 }
   );
   if (!resp.ok) return undefined;
+  const rawType = resp.headers.get('content-type') || '';
+  const mimeType = rawType.split(';')[0].trim().toLowerCase();
+  if (!mimeType.startsWith('image/')) return undefined;
   const buf = await resp.arrayBuffer();
   if (!buf || buf.byteLength < 64) return undefined;
   const base64 = arrayBufferToBase64(buf);
-  const rawType = resp.headers.get('content-type') || 'image/jpeg';
-  const mimeType = rawType.split(';')[0].trim() || 'image/jpeg';
   return `data:${mimeType};base64,${base64}`;
 }
 
@@ -433,7 +446,11 @@ function isLogoutResponseOk(resp: Response): boolean {
 }
 
 /**
- * Unconditionally terminate server-side sessions (JWXT + WebVPN + CAS Authserver) and flush native cookies.
+ * Unconditionally terminate server-side sessions sequentially in strict order:
+ * `jw/logout` -> `cas/logout` (proxied + outer) -> `wfw/logout`, so `wfw/logout` never
+ * destroys `WFWSESSID` while proxied logout requests are still in flight.
+ * Attaches `X-Gdou-Clear-Cookies-After: 1` on the final logout call (and ignores caller
+ * cancellation signals so mid-sync cancellation still flushes cookies cleanly within a bounded timeout).
  * Returns REAL verification results (never hardcoded `true`).
  */
 export async function logoutEphemeralSession(
@@ -444,71 +461,58 @@ export async function logoutEphemeralSession(
   options: AuthRequestOptions = {}
 ): Promise<LogoutVerificationDetails> {
   const ua = options.userAgent ?? DEFAULT_DESKTOP_UA;
-  const logoutTimeout = Math.min(options.timeoutMs ?? 12_000, 12_000);
+  const logoutTimeout = Math.min(options.timeoutMs ?? 8_000, 8_000);
 
-  const preLogoutUrls: string[] = [`${jwBaseUrl}${detectedPrefix}/logout`];
+  const logoutPlan: Array<{ url: string; isCas: boolean }> = [
+    { url: `${jwBaseUrl}${detectedPrefix}/logout`, isCas: false },
+  ];
+  if (isWebVpn && authOrigin !== GDOU_AUTH_ORIGIN) {
+    logoutPlan.push({ url: `${authOrigin}${GDOU_AUTH_PATHS.logout}`, isCas: true });
+  }
+  logoutPlan.push({ url: `${GDOU_AUTH_ORIGIN}${GDOU_AUTH_PATHS.logout}`, isCas: true });
   if (isWebVpn) {
-    preLogoutUrls.push(`${GDOU_WFW_ORIGIN}/logout`);
-    if (authOrigin !== GDOU_AUTH_ORIGIN) {
-      preLogoutUrls.push(`${authOrigin}${GDOU_AUTH_PATHS.logout}`);
-    }
+    logoutPlan.push({ url: `${GDOU_WFW_ORIGIN}/logout`, isCas: false });
   }
 
   let attempted = 0;
   let succeeded = 0;
   const failedEndpoints: string[] = [];
-
-  await Promise.all(
-    preLogoutUrls.map(async (url) => {
-      const safeEndpoint = sanitizeEndpointUrl(url);
-      attempted++;
-      try {
-        const resp = await fetchWithTimeout(
-          url,
-          {
-            method: 'GET',
-            credentials: 'include',
-            headers: { 'User-Agent': ua },
-          },
-          { timeoutMs: logoutTimeout, userAgent: ua, signal: options.signal }
-        );
-        if (isLogoutResponseOk(resp)) {
-          succeeded++;
-        } else {
-          failedEndpoints.push(`${safeEndpoint} (HTTP ${resp.status})`);
-        }
-      } catch (err) {
-        failedEndpoints.push(`${safeEndpoint} (${err instanceof Error ? err.message : 'network error'})`);
-      }
-    })
-  );
-
-  // Terminate outer CAS TGT and instruct native Android OkHttp / iOS GdouEphemeralURLProtocol to wipe all RAM + WebView cookies
-  const casLogoutUrl = `${GDOU_AUTH_ORIGIN}${GDOU_AUTH_PATHS.logout}`;
-  const safeCasLogout = sanitizeEndpointUrl(casLogoutUrl);
-  attempted++;
   let casLoggedOut = false;
-  try {
-    const casResp = await fetchWithTimeout(
-      casLogoutUrl,
-      {
-        method: 'GET',
-        credentials: 'include',
-        headers: buildHeadersWithOptionalNativeControl(
-          { 'User-Agent': ua },
-          'X-Gdou-Clear-Cookies-After'
-        ),
-      },
-      { timeoutMs: logoutTimeout, userAgent: ua, signal: options.signal }
-    );
-    if (isLogoutResponseOk(casResp)) {
-      casLoggedOut = true;
-      succeeded++;
-    } else {
-      failedEndpoints.push(`${safeCasLogout} (HTTP ${casResp.status})`);
+
+  for (let i = 0; i < logoutPlan.length; i++) {
+    const step = logoutPlan[i];
+    const isFinal = i === logoutPlan.length - 1;
+    const safeEndpoint = sanitizeEndpointUrl(step.url);
+    attempted++;
+    try {
+      const resp = await fetchWithTimeout(
+        step.url,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: isFinal
+            ? buildHeadersWithOptionalNativeControl(
+                { 'User-Agent': ua },
+                'X-Gdou-Clear-Cookies-After'
+              )
+            : { 'User-Agent': ua },
+        },
+        // Intentionally omit caller AbortSignal so user cancellation still completes cookie & session flush
+        { timeoutMs: logoutTimeout, userAgent: ua }
+      );
+      if (isLogoutResponseOk(resp)) {
+        succeeded++;
+        if (step.isCas) {
+          casLoggedOut = true;
+        }
+      } else {
+        failedEndpoints.push(`${safeEndpoint} (HTTP ${resp.status})`);
+      }
+    } catch (err) {
+      failedEndpoints.push(
+        `${safeEndpoint} (${err instanceof Error ? err.message : 'network error'})`
+      );
     }
-  } catch (err) {
-    failedEndpoints.push(`${safeCasLogout} (${err instanceof Error ? err.message : 'network error'})`);
   }
 
   return {
@@ -606,16 +610,43 @@ export async function requestGdouMfaDynamicCode(
   }
 
   const rawText = (await resp.text()).trim();
-  let data: { res?: string; returnMessage?: string; mobile?: string } = {};
+  if (rawText.includes('pwdEncryptSalt') && !rawText.startsWith('{')) {
+    throw new Error('多因子认证会话已过期，请返回重新发起登录');
+  }
+  let data: {
+    res?: string | boolean;
+    success?: boolean;
+    code?: string;
+    returnMessage?: string;
+    msg?: string;
+    message?: string;
+    mobile?: string;
+  } = {};
   if (rawText.startsWith('{')) {
     try {
-      data = JSON.parse(rawText) as { res?: string; returnMessage?: string; mobile?: string };
+      data = JSON.parse(rawText) as typeof data;
     } catch {
-      // Non-JSON response fallback
+      throw new Error('发送多因子验证码响应解析失败，请稍后重试或切换「官网无痕网页」');
     }
+  } else if (/^<!doctype|^<html/i.test(rawText)) {
+    throw new Error('多因子认证会话已失效，请重新发起登录或切换「官网无痕网页」');
+  }
+  const resStr = typeof data.res === 'string' ? data.res.trim().toLowerCase() : '';
+  const failed =
+    data.res === false ||
+    resStr === 'failed' ||
+    resStr === 'fail' ||
+    resStr === 'false' ||
+    resStr === 'error' ||
+    data.success === false ||
+    (typeof data.code === 'string' && /fail|error|unauthorized/i.test(data.code));
+  if (failed) {
+    throw new Error(
+      data.returnMessage || data.msg || data.message || '发送多因子验证码失败，请稍后重试'
+    );
   }
   return (
-    [data.returnMessage, data.mobile].filter(Boolean).join(' ') ||
+    [data.returnMessage || data.msg || data.message, data.mobile].filter(Boolean).join(' ') ||
     (reAuthType === '4' ? '企业微信验证码已发送，请查收' : '短信验证码已发送，请查收')
   );
 }
@@ -643,11 +674,12 @@ export async function fetchWfwSubAuthCaptchaImage(
     { ...options, timeoutMs: options.timeoutMs ?? 12_000 }
   );
   if (!resp.ok) return undefined;
+  const rawType = resp.headers.get('content-type') || '';
+  const mimeType = rawType.split(';')[0].trim().toLowerCase();
+  if (!mimeType.startsWith('image/')) return undefined;
   const buf = await resp.arrayBuffer();
   if (!buf || buf.byteLength < 64) return undefined;
   const base64 = arrayBufferToBase64(buf);
-  const rawType = resp.headers.get('content-type') || 'image/jpeg';
-  const mimeType = rawType.split(';')[0].trim() || 'image/jpeg';
   return `data:${mimeType};base64,${base64}`;
 }
 
@@ -799,6 +831,8 @@ export async function submitGdouMfaAndCompleteSync(
     );
     if (handoff.status === 'mfa_required') {
       keepSessionForSubAuth = true;
+      handoff.mfa.credentialsPurged =
+        Boolean(mfa.credentialsPurged) && handoff.mfa.credentialsPurged && ephemeralCode === '';
       log('5. 校外教务通道要求完成多因子二次安全验证');
       return { status: 'mfa_required', mfa: handoff.mfa };
     }
@@ -830,7 +864,7 @@ export async function submitGdouMfaAndCompleteSync(
       mfa.session.authOrigin,
       mfa.session.isWebVpn,
       detectedPrefix,
-      { userAgent: ua, signal: options.signal }
+      { userAgent: ua }
     );
     shouldLogoutSession = false;
 
@@ -992,11 +1026,7 @@ export async function completeWfwSubAuthAndSync(
         '检测到海大账号已触发临时锁定/冻结保护，已立即熔断停止所有请求。请等待 15–30 分钟自动解冻或前往官方找回密码页面自助解冻。'
       );
     }
-    if (
-      wfwPostUrl.includes('reAuthLoginView.do') ||
-      wfwPostHtml.includes('reAuthParams') ||
-      wfwPostHtml.includes('多因子认证')
-    ) {
+    if (isMfaChallengeResponse(wfwPostUrl, wfwPostHtml)) {
       keepSessionForMfa = true;
       try {
         await fetchWithTimeout(
@@ -1058,7 +1088,7 @@ export async function completeWfwSubAuthAndSync(
       subAuth.session.authOrigin,
       subAuth.session.isWebVpn,
       detectedPrefix,
-      { userAgent: ua, signal: options.signal }
+      { userAgent: ua }
     );
     logoutCompleted = true;
 
@@ -1134,6 +1164,13 @@ type CasHandoffOutcome =
   | { status: 'wfw_subauth_needed'; salt2: string; execution2: string; lt2: string }
   | { status: 'mfa_required'; mfa: MfaChallengeState };
 
+function isMfaChallengeResponse(url: string, html: string): boolean {
+  if (url.includes('reAuthLoginView.do') || html.includes('reAuthParams')) {
+    return true;
+  }
+  return !html.includes('pwdEncryptSalt') && html.includes('多因子认证');
+}
+
 function isJwPortalReadyResponse(url: string, html: string): boolean {
   if (
     html.includes('pwdEncryptSalt') ||
@@ -1206,17 +1243,19 @@ async function completeCasToJwHandoff(
               options
             );
             const mfaHtml = await mfaViewResp.text();
-            if (mfaHtml.includes('reAuthParams') || mfaHtml.includes('多因子认证')) {
+            if (isMfaChallengeResponse(mfaViewResp.url || '', mfaHtml)) {
               const userIdMatch = mfaHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
               const typeMatch = mfaHtml.match(/"reAuthType"\s*:\s*"([34])"/);
+              const fallbackUser = ephemeralForWfw?.username || '';
+              purgeEphemeralCredentials(ephemeralForWfw);
               return {
                 status: 'mfa_required',
                 mfa: {
                   required: true,
-                  reAuthUserId: userIdMatch ? userIdMatch[1] : ephemeralForWfw?.username || '',
+                  reAuthUserId: userIdMatch ? userIdMatch[1] : fallbackUser,
                   serviceUrl: GDOU_JW_SSO_SERVICE,
                   defaultReAuthType: (typeMatch?.[1] as '4' | '3') || '4',
-                  credentialsPurged: true,
+                  credentialsPurged: areCredentialsPurged(ephemeralForWfw),
                   session: {
                     ...session,
                     authOrigin: GDOU_WFW_ORIGIN,
@@ -1245,21 +1284,19 @@ async function completeCasToJwHandoff(
         }
       } else if (ticketResp.ok) {
         const ticketHtml = await ticketResp.text();
-        if (
-          (ticketResp.url || '').includes('reAuthLoginView.do') ||
-          ticketHtml.includes('reAuthParams') ||
-          ticketHtml.includes('多因子认证')
-        ) {
+        if (isMfaChallengeResponse(ticketResp.url || '', ticketHtml)) {
           const userIdMatch = ticketHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
           const typeMatch = ticketHtml.match(/"reAuthType"\s*:\s*"([34])"/);
+          const fallbackUser = ephemeralForWfw?.username || '';
+          purgeEphemeralCredentials(ephemeralForWfw);
           return {
             status: 'mfa_required',
             mfa: {
               required: true,
-              reAuthUserId: userIdMatch ? userIdMatch[1] : ephemeralForWfw?.username || '',
+              reAuthUserId: userIdMatch ? userIdMatch[1] : fallbackUser,
               serviceUrl: GDOU_JW_SSO_SERVICE,
               defaultReAuthType: (typeMatch?.[1] as '4' | '3') || '4',
-              credentialsPurged: true,
+              credentialsPurged: areCredentialsPurged(ephemeralForWfw),
               session: {
                 ...session,
                 authOrigin: session.authOrigin,
@@ -1339,17 +1376,19 @@ async function completeCasToJwHandoff(
                 options
               );
               const mfaHtml = await mfaViewResp.text();
-              if (mfaHtml.includes('reAuthParams') || mfaHtml.includes('多因子认证')) {
+              if (isMfaChallengeResponse(mfaViewResp.url || '', mfaHtml)) {
                 const userIdMatch = mfaHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
                 const typeMatch = mfaHtml.match(/"reAuthType"\s*:\s*"([34])"/);
+                const fallbackUser = ephemeralForWfw?.username || '';
+                purgeEphemeralCredentials(ephemeralForWfw);
                 return {
                   status: 'mfa_required',
                   mfa: {
                     required: true,
-                    reAuthUserId: userIdMatch ? userIdMatch[1] : ephemeralForWfw?.username || '',
+                    reAuthUserId: userIdMatch ? userIdMatch[1] : fallbackUser,
                     serviceUrl: GDOU_JW_SSO_SERVICE,
                     defaultReAuthType: (typeMatch?.[1] as '4' | '3') || '4',
-                    credentialsPurged: true,
+                    credentialsPurged: areCredentialsPurged(ephemeralForWfw),
                     session: {
                       ...session,
                       authOrigin: GDOU_AUTH_ORIGIN,
@@ -1390,21 +1429,19 @@ async function completeCasToJwHandoff(
         } else if (outerResp.ok) {
           const bridgeUrl = outerResp.url || '';
           const bridgeHtml = await outerResp.text();
-          if (
-            bridgeUrl.includes('reAuthLoginView.do') ||
-            bridgeHtml.includes('reAuthParams') ||
-            bridgeHtml.includes('多因子认证')
-          ) {
+          if (isMfaChallengeResponse(bridgeUrl, bridgeHtml)) {
             const userIdMatch = bridgeHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
             const typeMatch = bridgeHtml.match(/"reAuthType"\s*:\s*"([34])"/);
+            const fallbackUser = ephemeralForWfw?.username || '';
+            purgeEphemeralCredentials(ephemeralForWfw);
             return {
               status: 'mfa_required',
               mfa: {
                 required: true,
-                reAuthUserId: userIdMatch ? userIdMatch[1] : ephemeralForWfw?.username || '',
+                reAuthUserId: userIdMatch ? userIdMatch[1] : fallbackUser,
                 serviceUrl: GDOU_JW_SSO_SERVICE,
                 defaultReAuthType: (typeMatch?.[1] as '4' | '3') || '4',
-                credentialsPurged: true,
+                credentialsPurged: areCredentialsPurged(ephemeralForWfw),
                 session: {
                   ...session,
                   authOrigin: GDOU_AUTH_ORIGIN,
@@ -1513,6 +1550,7 @@ async function completeCasToJwHandoff(
     // If proxied wfw authserver requires graphic captcha for Step 2, surface captcha UI instead of posting empty captcha
     const step2Cap = await checkWfwSubAuthCaptcha(session, ephemeralForWfw.username, options);
     if (step2Cap.isNeed) {
+      purgeEphemeralCredentials(ephemeralForWfw);
       return {
         status: 'wfw_subauth_needed',
         salt2,
@@ -1535,7 +1573,10 @@ async function completeCasToJwHandoff(
       if (err instanceof Error && err.name === 'AbortError') throw err;
     }
 
+    const wfwUsername = ephemeralForWfw.username;
     const encryptedPwd2 = encryptGdouPassword(ephemeralForWfw.password, salt2);
+    // Immediately purge ephemeral secret before network POST so plaintext never outlives encryption
+    purgeEphemeralCredentials(ephemeralForWfw);
     const wfwAuthPostUrl =
       `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.login}?service=` +
       encodeURIComponent(GDOU_JW_SSO_SERVICE);
@@ -1552,7 +1593,7 @@ async function completeCasToJwHandoff(
           Referer: wfwAuthPostUrl,
         },
         body: encodeFormBody({
-          username: ephemeralForWfw.username,
+          username: wfwUsername,
           password: encryptedPwd2,
           captcha: '',
           _eventId: 'submit',
@@ -1574,11 +1615,7 @@ async function completeCasToJwHandoff(
         '检测到海大账号已触发临时锁定/冻结保护，已立即熔断停止所有请求。请等待 15–30 分钟自动解冻或前往官方找回密码页面自助解冻。'
       );
     }
-    if (
-      wfwPostUrl.includes('reAuthLoginView.do') ||
-      wfwPostHtml.includes('reAuthParams') ||
-      wfwPostHtml.includes('多因子认证')
-    ) {
+    if (isMfaChallengeResponse(wfwPostUrl, wfwPostHtml)) {
       try {
         await fetchWithTimeout(
           `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.bfpInfo}?bfp=${session.ephemeralBfp}`,
@@ -1594,14 +1631,15 @@ async function completeCasToJwHandoff(
       }
       const userIdMatch = wfwPostHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
       const typeMatch = wfwPostHtml.match(/"reAuthType"\s*:\s*"([34])"/);
+      purgeEphemeralCredentials(ephemeralForWfw);
       return {
         status: 'mfa_required',
         mfa: {
           required: true,
-          reAuthUserId: userIdMatch ? userIdMatch[1] : ephemeralForWfw.username,
+          reAuthUserId: userIdMatch ? userIdMatch[1] : wfwUsername,
           serviceUrl: GDOU_JW_SSO_SERVICE,
           defaultReAuthType: (typeMatch?.[1] as '4' | '3') || '4',
-          credentialsPurged: true,
+          credentialsPurged: areCredentialsPurged(ephemeralForWfw),
           session: {
             ...session,
             authOrigin: GDOU_AUTH_WFW_BASE,
@@ -1771,6 +1809,9 @@ export async function executeOneShotGdouSync(
 
     // Fail-closed: throws if activeSalt is missing or invalid (NEVER sends plaintext)
     const encryptedPwd = encryptGdouPassword(rawPassword, activeSalt);
+    if (!session.isWebVpn) {
+      rawPassword = '';
+    }
     log('2. 密码已完成本地 AES-128-CBC (CSPRNG) 加密，正在提交统一身份认证...');
 
     const loginResp = await fetchWithTimeout(
@@ -1802,11 +1843,7 @@ export async function executeOneShotGdouSync(
     const loginHtml = await loginResp.text();
 
     // Multi-Factor Re-Authentication (reAuthLoginView.do) — immediately drop rawPassword (zero retention!)
-    if (
-      loginFinalUrl.includes('reAuthLoginView.do') ||
-      loginHtml.includes('reAuthParams') ||
-      loginHtml.includes('多因子认证')
-    ) {
+    if (isMfaChallengeResponse(loginFinalUrl, loginHtml)) {
       keepSessionForMfa = true;
       rawPassword = '';
       try {
@@ -1847,10 +1884,14 @@ export async function executeOneShotGdouSync(
       );
     }
 
+    const isAuthOrErrorPage =
+      !loginResp.ok ||
+      loginHtml.includes('pwdEncryptSalt') ||
+      loginFinalUrl.includes('/authserver/');
     if (
       loginResp.status === 429 ||
-      loginHtml.includes('频繁') ||
-      loginHtml.includes('Too Many Requests')
+      (isAuthOrErrorPage &&
+        (loginHtml.includes('频繁') || loginHtml.includes('Too Many Requests')))
     ) {
       rawPassword = '';
       throw new Error('认证请求过于频繁，请等待 30 秒后再试');
@@ -1901,6 +1942,11 @@ export async function executeOneShotGdouSync(
     }
     if (handoffOutcome.status === 'mfa_required') {
       keepSessionForMfa = true;
+      handoffOutcome.mfa.credentialsPurged =
+        handoffOutcome.mfa.credentialsPurged &&
+        areCredentialsPurged(credentials) &&
+        areCredentialsPurged(handoffSecret) &&
+        rawPassword === '';
       log('4. 校外教务通道要求完成多因子二次安全验证');
       return { status: 'mfa_required', mfa: handoffOutcome.mfa };
     }
@@ -1933,7 +1979,7 @@ export async function executeOneShotGdouSync(
       session.authOrigin,
       session.isWebVpn,
       detectedPrefix,
-      { userAgent: ua, signal: options.signal }
+      { userAgent: ua }
     );
     logoutCompleted = true;
 

@@ -262,7 +262,7 @@ export const AlarmsScreen: React.FC<Props> = ({
         text: '全部清空',
         style: 'destructive',
         onPress: async () => {
-          await cancelAllScheduledAlarms();
+          await cancelAllScheduledAlarms(alarms);
           onAlarmsUpdated([]);
         },
       },
@@ -392,12 +392,18 @@ export const AlarmsScreen: React.FC<Props> = ({
 
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
             <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: COLORS.coral, flex: 1 }]}
+              style={[styles.primaryBtn, { backgroundColor: COLORS.coral, flex: 1, paddingHorizontal: 10 }]}
               onPress={handleGenerateWakeup}
               disabled={busy !== null}
             >
-              <Ionicons name="sunny-outline" size={18} color={COLORS.white} />
-              <Text style={styles.primaryBtnText}>
+              <Ionicons name="sunny-outline" size={17} color={COLORS.white} />
+              <Text
+                style={[styles.primaryBtnText, { flexShrink: 1 }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                maxFontSizeMultiplier={1.15}
+              >
                 {busy === 'wakeup'
                   ? '正在写入...'
                   : Platform.OS === 'android'
@@ -412,8 +418,9 @@ export const AlarmsScreen: React.FC<Props> = ({
                 styles.outlineBtn,
                 {
                   flex: 0,
-                  paddingHorizontal: 12,
-                  height: 44,
+                  flexShrink: 0,
+                  paddingHorizontal: 10,
+                  minHeight: 44,
                   borderColor: isDark ? '#7C2D12' : colors.coralLight,
                 },
               ]}
@@ -425,10 +432,14 @@ export const AlarmsScreen: React.FC<Props> = ({
             >
               <Ionicons
                 name={Platform.OS === 'ios' ? 'settings-outline' : 'time-outline'}
-                size={16}
+                size={15}
                 color={colors.coral}
               />
-              <Text style={[styles.outlineBtnText, { color: colors.coral }]}>
+              <Text
+                style={[styles.outlineBtnText, { color: colors.coral }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.15}
+              >
                 {Platform.OS === 'ios' ? '闹钟权限' : '系统闹钟'}
               </Text>
             </TouchableOpacity>
@@ -591,12 +602,14 @@ const createStyles = (colors: AppColorPalette, isDark: boolean) =>
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: COLORS.oceanPrimary,
-      height: 44,
+      minHeight: 44,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
       borderRadius: 12,
       gap: 6,
     },
     primaryBtnText: {
-      fontSize: 14,
+      fontSize: 13.5,
       fontWeight: '700',
       color: COLORS.white,
     },

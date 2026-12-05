@@ -41,13 +41,22 @@ import { createDefaultSettings, getDefaultTermStartDateForTerm } from '../../src
 import {
   getEffectiveCourseWallClockOccurrences,
   getEffectiveFirstClassPerDayInWeek,
+  resolveEffectiveScheduleDate,
   setDynamicCalendarPresets,
 } from '../../src/services/academicCalendar';
 import {
   buildZeroRetentionBackupEnvelope,
   parseAndValidateBackupJson,
 } from '../../src/services/backupCodec';
-import { computeGpaSummary } from '../../src/services/gradeParser';
+import {
+  parseZfCampusCourseSearchResponse,
+  parseZfEmptyClassroomsResponse,
+} from '../../src/services/campusToolsParser';
+import {
+  computeGpaSummary,
+  deduplicateBestAttempts,
+  parseZfGradesResponse,
+} from '../../src/services/gradeParser';
 import { buildGdouIcsContent } from '../../src/services/icsBuilder';
 import {
   buildCanonicalOtaManifestPayload,
@@ -55,6 +64,7 @@ import {
   verifyOtaManifestSignature,
 } from '../../src/services/otaCrypto';
 import { validateRemoteCalendarPayload } from '../../src/services/remoteCalendarParser';
+import { computeRawTermWeek, parseWeekExpression } from '../../src/services/scheduleParser';
 import {
   buildTermArchiveKey,
   createInitialAppData,
@@ -66,8 +76,15 @@ import {
   buildSanitizedTranscriptCsv,
   buildSanitizedTranscriptText,
 } from '../../src/services/transcriptBuilder';
-import { buildCampusMirrorDownloadUrls } from '../../src/services/updateService';
-import { findForbiddenCredentialKeys } from '../../src/services/zeroRetentionSanitizer';
+import {
+  buildCampusMirrorDownloadUrls,
+  compareSemver,
+  isTrustedGithubReleaseUrl,
+} from '../../src/services/updateService';
+import {
+  findForbiddenCredentialKeys,
+  redactSensitiveStringValues,
+} from '../../src/services/zeroRetentionSanitizer';
 import { COURSE_PALETTE_DARK, DARK_COLORS, LIGHT_COLORS } from '../../src/theme/colors';
 import { CourseItem, GradeItem } from '../../src/types/models';
 
@@ -341,5 +358,103 @@ export function runV2FeatureTests(allPluginSources: string): void {
     'P3.1: gdouAuth.ts must be modularized into src/services/auth/*'
   );
 
-  console.log('   OK: All v2.0.0 P0–P3 verification checks passed.');
+  // --- v2.0.2 Comprehensive Audit Regression Checks ---
+  assert.ok(
+    computeRawTermWeek('2026-03-02', new Date(2026, 1, 15)) <= 0,
+    'v2.0.2: computeRawTermWeek must return <= 0 during pre-term vacation'
+  );
+  const preTermResolved = resolveEffectiveScheduleDate(
+    new Date(2026, 1, 15),
+    springSettings.termStartDate,
+    springSettings.totalWeeks,
+    springSettings.calendarOverrides
+  );
+  assert.ok(
+    preTermResolved.effectiveWeek <= 0,
+    'v2.0.2: resolveEffectiveScheduleDate must keep effectiveWeek <= 0 before term start'
+  );
+  assert.deepEqual(
+    parseWeekExpression('1-16周(单周)'),
+    [1, 3, 5, 7, 9, 11, 13, 15],
+    'v2.0.2: parseWeekExpression must handle (单周) suffix'
+  );
+  assert.deepEqual(
+    parseWeekExpression('2-10(双周)'),
+    [2, 4, 6, 8, 10],
+    'v2.0.2: parseWeekExpression must handle (双周) suffix'
+  );
+
+  const parsedBlankBfzcj = parseZfGradesResponse({
+    items: [
+      { kcmc: '海洋化学', kch: 'OCN301', xf: '3', bfzcj: '', cj: '89', jd: '3.9', xnmmc: '2025-2026', xqmmc: '1' },
+    ],
+  });
+  assert.equal(parsedBlankBfzcj[0]?.numericScore, 89, 'v2.0.2: empty bfzcj must fall back to cj');
+  const dedupedAttempts = deduplicateBestAttempts([
+    { ...sampleGrades[0], id: 'g-fail', passed: false, gpa: 0, numericScore: 55, scoreText: '55' },
+    { ...sampleGrades[0], id: 'g-pass', passed: true, gpa: 3.0, numericScore: 80, scoreText: '80' },
+    { ...sampleGrades[0], id: 'g-pass-high', passed: true, gpa: 3.0, numericScore: 84, scoreText: '84' },
+  ]);
+  assert.equal(dedupedAttempts.length, 1);
+  assert.equal(dedupedAttempts[0].id, 'g-pass-high', 'v2.0.2: deduplicateBestAttempts must prefer higher numericScore on equal passed & gpa');
+
+  const emptyRooms = parseZfEmptyClassroomsResponse({
+    items: [
+      { cdbh: '', cdmc: '钟海楼02010', xqmc: '湖光校区', jxlmc: '钟海楼', zws: '60' },
+      { cdbh: '', cdmc: '钟海楼02012', xqmc: '湖光校区', jxlmc: '钟海楼', zws: '60' },
+    ],
+  });
+  assert.equal(emptyRooms.length, 2, 'v2.0.2: empty cdbh must not collapse distinct empty classrooms');
+  const nestedSearch = parseZfCampusCourseSearchResponse({
+    items: [
+      {
+        kcmc: '数值分析',
+        kch: 'MATH401',
+        jsxx: '王老师',
+        sksj: '星期一第1-2节(1-16周(单))',
+        jxdd: '主教学楼402',
+        xqmc: '湖光校区',
+      },
+    ],
+  });
+  assert.equal(nestedSearch.length, 1);
+  assert.deepEqual(
+    nestedSearch[0].weeks,
+    [1, 3, 5, 7, 9, 11, 13, 15],
+    'v2.0.2: campus search must parse nested odd/even week parentheses'
+  );
+
+  assert.equal(
+    isTrustedGithubReleaseUrl('https://github.com/other-user/evil-repo/releases/download/v2.0.2/a.apk'),
+    false,
+    'v2.0.2: isTrustedGithubReleaseUrl must reject arbitrary GitHub repositories'
+  );
+  assert.equal(
+    compareSemver('2.0.2-beta.10', '2.0.2-beta.2'),
+    1,
+    'v2.0.2: compareSemver must compare numeric prerelease identifiers numerically'
+  );
+  assert.equal(compareSemver('2.0.2+build.15', '2.0.2'), 0, 'v2.0.2: compareSemver must ignore +build metadata');
+
+  const sanitizedJsonText = redactSensitiveStringValues('{"password": "MySecret123", "ticket": "ST-98765-abcdef123"}');
+  assert.ok(!sanitizedJsonText.includes('MySecret123'), 'v2.0.2: sanitizer must redact JSON-encoded password');
+  assert.ok(!sanitizedJsonText.includes('ST-98765-abcdef123'), 'v2.0.2: sanitizer must redact CAS ST- service tickets');
+
+  const yjNumGuide = lookupGdouBuildingGuide('海纳楼0305', '阳江校区');
+  assert.ok(yjNumGuide && yjNumGuide.id === 'yangjiang-haina' && yjNumGuide.campus === '阳江校区', 'v2.0.2: 海纳楼0305 must resolve to 阳江校区 海纳楼, not 钟海楼');
+  const mainTeachingGuide = lookupGdouBuildingGuide('主教学楼402', '湖光校区');
+  assert.ok(mainTeachingGuide && mainTeachingGuide.id === 'huguang-zhulou', 'v2.0.2: 主教学楼402 must resolve to 主楼');
+
+  assert.ok(
+    allPluginSources.includes('RCTReloadCommandSetBundleURL') &&
+      allPluginSources.includes('RCTTriggerReloadCommandListeners') &&
+      allPluginSources.includes('GDOU_APPLE_OFFICIAL_STORE') &&
+      allPluginSources.includes('theme/set-interface-style') &&
+      allPluginSources.includes('ic_gdou_notification') &&
+      allPluginSources.includes('OneShotCompletion') &&
+      allPluginSources.includes('stateLock'),
+    'v2.0.2: native plugins must include RCTReloadCommand OTA reload, Store compile guard, native theme override, monochrome Android notification icon, and thread-safe locks'
+  );
+
+  console.log('   OK: All v2.0.0–v2.0.2 verification checks passed.');
 }

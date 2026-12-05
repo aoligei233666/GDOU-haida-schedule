@@ -38,6 +38,7 @@ import {
 } from '../services/alarmService';
 import { openSystemClockOrGuide, showAlarmErrorAlert } from '../services/alarmUiHelper';
 import { syncAllCoursesToCalendar } from '../services/calendarService';
+import { resolveWallpaperDisplayUri } from '../services/nativeWidgetBridge';
 import {
   computeTermWeek,
   formatShortDate,
@@ -87,11 +88,25 @@ const PARTNER_CURRENT_THEME = {
   subtext: '#BE185D',
 };
 
+const PARTNER_CURRENT_THEME_DARK = {
+  bg: '#4C1433',
+  border: '#F472B6',
+  text: '#FCE7F3',
+  subtext: '#F9A8D4',
+};
+
 const COUPLE_TOGETHER_THEME = {
   bg: '#FFF1F2',
   border: '#E11D48',
   text: '#881337',
   subtext: '#BE123C',
+};
+
+const COUPLE_TOGETHER_THEME_DARK = {
+  bg: '#4C0D23',
+  border: '#FB7185',
+  text: '#FFE4E6',
+  subtext: '#FDA4AF',
 };
 
 interface Props {
@@ -120,6 +135,7 @@ interface Props {
   onDismissScheduleDiff: () => void;
   onRequestEmptyClassroomQuery: (params: EmptyClassroomQueryParams) => void;
   onRequestCampusCourseSearch: (query: CampusCourseSearchQuery) => void;
+  onHeaderColorChange?: (color: string | null) => void;
 }
 
 export const ScheduleScreen: React.FC<Props> = ({
@@ -148,6 +164,7 @@ export const ScheduleScreen: React.FC<Props> = ({
   onDismissScheduleDiff,
   onRequestEmptyClassroomQuery,
   onRequestCampusCourseSearch,
+  onHeaderColorChange,
 }) => {
   const { colors, coursePalette, isDark } = useAppTheme();
   const { width: screenWidth } = useWindowDimensions();
@@ -193,9 +210,34 @@ export const ScheduleScreen: React.FC<Props> = ({
   }>({ visible: false, dayOfWeek: 1, startSection: 1, endSection: 2 });
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
+  // iOS Modal sequential transition handoff: wait for current Modal's `onDismiss`
+  // before presenting the next Modal so UIKit never silently drops the second VC.
+  const pendingModalActionRef = useRef<(() => void) | null>(null);
+  const flushPendingModalAction = () => {
+    const fn = pendingModalActionRef.current;
+    if (fn) {
+      pendingModalActionRef.current = null;
+      fn();
+    }
+  };
+  const handoffAfterModalClose = (closeCurrent: () => void, openNext: () => void) => {
+    if (Platform.OS === 'ios') {
+      pendingModalActionRef.current = openNext;
+      closeCurrent();
+    } else {
+      closeCurrent();
+      setTimeout(openNext, 80);
+    }
+  };
+
   useEffect(() => {
     setSelectedWeek(currentWeek);
   }, [currentWeek]);
+
+  // Synchronize top SafeAreaView background with Couple Mode purple header so iPhone Dynamic Island has no seam.
+  useEffect(() => {
+    onHeaderColorChange?.(viewMode !== 'mine' ? '#3B0764' : null);
+  }, [viewMode, onHeaderColorChange]);
 
   // Automatically revert to 'mine' if partner schedule is unbound while in couple/partner mode
   useEffect(() => {
@@ -217,7 +259,10 @@ export const ScheduleScreen: React.FC<Props> = ({
   }, [courses, partnerCourses, periods]);
 
   const todayDow = getTodayDayOfWeek();
-  const colWidth = Math.max(38, Math.floor((screenWidth - TIME_COL_WIDTH - 12) / 7));
+  const isCompactPhone = screenWidth < 385;
+  const timeColWidth = screenWidth <= 350 ? 40 : TIME_COL_WIDTH;
+  const gridRightPad = screenWidth <= 350 ? 6 : 12;
+  const colWidth = Math.max(32, Math.floor((screenWidth - timeColWidth - gridRightPad) / 7));
 
   const weekDates = useMemo(
     () =>
@@ -246,11 +291,15 @@ export const ScheduleScreen: React.FC<Props> = ({
       WALLPAPER_PRESETS.find((p) => p.key === appearance.wallpaperPreset) ?? WALLPAPER_PRESETS[0],
     [appearance.wallpaperPreset]
   );
+  const resolvedCustomBgUri = useMemo(
+    () => resolveWallpaperDisplayUri(appearance.customBackgroundUri),
+    [appearance.customBackgroundUri]
+  );
   const hasCustomPhotoBg =
-    appearance.wallpaperPreset === 'custom_photo' && Boolean(appearance.customBackgroundUri);
+    appearance.wallpaperPreset === 'custom_photo' && Boolean(resolvedCustomBgUri);
 
-  // Apply holiday/makeup-day overrides when projecting courses onto the displayed week grid
-  const effectiveWeekMyCourses = useMemo(() => {
+  // Apply holiday/makeup-day overrides when projecting both my courses & partner courses onto the displayed week grid
+  const projectCoursesForWeek = (list: CourseItem[]): CourseItem[] => {
     const out: CourseItem[] = [];
     for (let dIdx = 0; dIdx < 7; dIdx++) {
       const res = weekResolutions[dIdx];
@@ -258,7 +307,7 @@ export const ScheduleScreen: React.FC<Props> = ({
       if (res.isHoliday) continue;
       const targetDay = res.effectiveDayOfWeek;
       const targetWeek = res.effectiveWeek;
-      for (const c of courses) {
+      for (const c of list) {
         if (!isCourseSchedulable(c) || c.dayOfWeek !== targetDay) continue;
         if (res.isMakeup) {
           if (c.weeks.includes(targetWeek)) {
@@ -270,7 +319,19 @@ export const ScheduleScreen: React.FC<Props> = ({
       }
     }
     return out;
-  }, [courses, weekResolutions, selectedWeek]);
+  };
+
+  const effectiveWeekMyCourses = useMemo(
+    () => projectCoursesForWeek(courses),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [courses, weekResolutions, selectedWeek]
+  );
+
+  const effectiveWeekPartnerCourses = useMemo(
+    () => projectCoursesForWeek(partnerCourses),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [partnerCourses, weekResolutions, selectedWeek]
+  );
 
   const weekCourses = useMemo(
     () => courses.filter((c) => isCourseSchedulable(c) && c.weeks.includes(selectedWeek)),
@@ -281,12 +342,12 @@ export const ScheduleScreen: React.FC<Props> = ({
     () =>
       buildTimetableClusters({
         myCourses: effectiveWeekMyCourses,
-        partnerCourses,
+        partnerCourses: effectiveWeekPartnerCourses,
         selectedWeek,
         showNonCurrentWeek,
         viewMode,
       }),
-    [effectiveWeekMyCourses, partnerCourses, selectedWeek, showNonCurrentWeek, viewMode]
+    [effectiveWeekMyCourses, effectiveWeekPartnerCourses, selectedWeek, showNonCurrentWeek, viewMode]
   );
 
   const coupleInsights = useMemo(() => {
@@ -298,8 +359,22 @@ export const ScheduleScreen: React.FC<Props> = ({
       selectedWeek,
       currentWeek,
       periods,
+      termStartDate: settings.termStartDate,
+      totalWeeks: settings.totalWeeks,
+      calendarOverrides: settings.calendarOverrides,
     });
-  }, [coupleSchedule, courses, partnerCourses, partnerName, selectedWeek, currentWeek, periods]);
+  }, [
+    coupleSchedule,
+    courses,
+    partnerCourses,
+    partnerName,
+    selectedWeek,
+    currentWeek,
+    periods,
+    settings.termStartDate,
+    settings.totalWeeks,
+    settings.calendarOverrides,
+  ]);
 
   const unparsedCourses = useMemo(
     () => courses.filter((c) => !isCourseSchedulable(c)),
@@ -453,12 +528,12 @@ export const ScheduleScreen: React.FC<Props> = ({
     let theme = coursePalette[Math.abs(resolvedColorIdx) % coursePalette.length];
     if (!primary.isCurrentWeek) {
       theme = isDark
-        ? { bg: '#1E293B', border: '#475569', text: '#94A3B8', subtext: '#64748B' }
+        ? { bg: '#1E293B', border: '#475569', text: '#CBD5E1', subtext: '#94A3B8' }
         : NON_CURRENT_THEME;
     } else if (cluster.isSameCourseTogether && viewMode === 'couple') {
-      theme = COUPLE_TOGETHER_THEME;
+      theme = isDark ? COUPLE_TOGETHER_THEME_DARK : COUPLE_TOGETHER_THEME;
     } else if (primary.owner === 'partner') {
-      theme = PARTNER_CURRENT_THEME;
+      theme = isDark ? PARTNER_CURRENT_THEME_DARK : PARTNER_CURRENT_THEME;
     }
     const pendingTodoCount = (primary.course.todos ?? []).filter((t) => !t.completed).length;
     const effectiveRoom = primary.course.customLocation?.trim() || primary.course.location;
@@ -518,8 +593,14 @@ export const ScheduleScreen: React.FC<Props> = ({
         onPress={() => setActiveModalCourses(items.map((i) => i.course))}
         style={[
           styles.courseCard,
-          !primary.isCurrentWeek && styles.courseCardNonCurrent,
-          cluster.hasSameWeekConflict && styles.courseCardStacked,
+          !primary.isCurrentWeek && [
+            styles.courseCardNonCurrent,
+            isDark && { borderColor: '#334155' },
+          ],
+          cluster.hasSameWeekConflict && [
+            styles.courseCardStacked,
+            isDark && { borderBottomColor: 'rgba(248, 250, 252, 0.25)' },
+          ],
           {
             top,
             left,
@@ -527,7 +608,7 @@ export const ScheduleScreen: React.FC<Props> = ({
             height,
             backgroundColor: theme.bg,
             borderLeftColor: theme.border,
-            opacity: primary.isCurrentWeek ? appearance.cardOpacity ?? 0.94 : 0.72,
+            opacity: primary.isCurrentWeek ? appearance.cardOpacity ?? 0.94 : 0.78,
           },
         ]}
       >
@@ -546,35 +627,56 @@ export const ScheduleScreen: React.FC<Props> = ({
 
         {showDualPartnerRows && myTopItem && partnerTopItem ? (
           <View style={styles.dualPartnerWrap}>
-            <View style={[styles.dualHalfBox, !myTopItem.isCurrentWeek && { opacity: 0.65 }]}>
-              <Text style={styles.dualMineTag} numberOfLines={1} maxFontSizeMultiplier={1.1}>
+            <View style={[styles.dualHalfBox, !myTopItem.isCurrentWeek && { opacity: 0.72 }]}>
+              <Text
+                style={[styles.dualMineTag, isDark && { color: '#7DD3FC' }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
+              >
                 我{!myTopItem.isCurrentWeek ? '(非)' : ''}
               </Text>
               <Text
-                style={styles.dualMineName}
+                style={[styles.dualMineName, isDark && { color: '#E0F2FE' }]}
                 numberOfLines={spanCount >= 3 ? 2 : 1}
                 maxFontSizeMultiplier={1.1}
               >
                 {myTopItem.course.name}
               </Text>
-              <Text style={styles.dualRoomText} numberOfLines={1} maxFontSizeMultiplier={1.1}>
-                @{myTopItem.course.location}
+              <Text
+                style={[styles.dualRoomText, isDark && { color: '#94A3B8' }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
+              >
+                @{myTopItem.course.customLocation?.trim() || myTopItem.course.location}
               </Text>
             </View>
-            <View style={styles.dualDivider} />
-            <View style={[styles.dualHalfBox, !partnerTopItem.isCurrentWeek && { opacity: 0.65 }]}>
-              <Text style={styles.dualPartnerTag} numberOfLines={1} maxFontSizeMultiplier={1.1}>
+            <View
+              style={[
+                styles.dualDivider,
+                isDark && { backgroundColor: 'rgba(244, 114, 182, 0.35)' },
+              ]}
+            />
+            <View style={[styles.dualHalfBox, !partnerTopItem.isCurrentWeek && { opacity: 0.72 }]}>
+              <Text
+                style={[styles.dualPartnerTag, isDark && { color: '#F9A8D4' }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
+              >
                 {partnerName}{!partnerTopItem.isCurrentWeek ? '(非)' : ''}
               </Text>
               <Text
-                style={styles.dualPartnerName}
+                style={[styles.dualPartnerName, isDark && { color: '#FCE7F3' }]}
                 numberOfLines={spanCount >= 3 ? 2 : 1}
                 maxFontSizeMultiplier={1.1}
               >
                 {partnerTopItem.course.name}
               </Text>
-              <Text style={styles.dualRoomText} numberOfLines={1} maxFontSizeMultiplier={1.1}>
-                @{partnerTopItem.course.location}
+              <Text
+                style={[styles.dualRoomText, isDark && { color: '#94A3B8' }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
+              >
+                @{partnerTopItem.course.customLocation?.trim() || partnerTopItem.course.location}
               </Text>
             </View>
           </View>
@@ -587,12 +689,20 @@ export const ScheduleScreen: React.FC<Props> = ({
                   styles.prefixTagText,
                   {
                     color: primary.course.isAudit
-                      ? '#7C3AED'
+                      ? isDark
+                        ? '#C4B5FD'
+                        : '#7C3AED'
                       : !primary.isCurrentWeek
-                        ? '#64748B'
+                        ? isDark
+                          ? '#94A3B8'
+                          : '#64748B'
                         : primary.owner === 'partner'
-                          ? '#BE185D'
-                          : '#0369A1',
+                          ? isDark
+                            ? '#F9A8D4'
+                            : '#BE185D'
+                          : isDark
+                            ? '#7DD3FC'
+                            : '#0369A1',
                   },
                 ]}
                 numberOfLines={1}
@@ -632,7 +742,11 @@ export const ScheduleScreen: React.FC<Props> = ({
             </Text>
 
             {!primary.isCurrentWeek && !secondCurrentWeekItem && (
-              <Text style={styles.nonWeekRangeText} numberOfLines={1} maxFontSizeMultiplier={1.1}>
+              <Text
+                style={[styles.nonWeekRangeText, isDark && { color: '#94A3B8' }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
+              >
                 {primary.course.weekText}
               </Text>
             )}
@@ -651,9 +765,14 @@ export const ScheduleScreen: React.FC<Props> = ({
 
             {/* Preview strip ONLY when >= 2 courses are BOTH taught in the current selectedWeek */}
             {secondCurrentWeekItem && spanCount >= 2 && (
-              <View style={styles.secondCourseStrip}>
+              <View
+                style={[
+                  styles.secondCourseStrip,
+                  isDark && { backgroundColor: 'rgba(248, 250, 252, 0.14)' },
+                ]}
+              >
                 <Text
-                  style={styles.secondCourseStripText}
+                  style={[styles.secondCourseStripText, isDark && { color: '#F1F5F9' }]}
                   numberOfLines={1}
                   maxFontSizeMultiplier={1.1}
                 >
@@ -664,9 +783,14 @@ export const ScheduleScreen: React.FC<Props> = ({
 
             {/* Bottom slim indicator when another week's course shares this slot (zero squeeze on title!) */}
             {bottomOtherWeekText && !secondCurrentWeekItem && (
-              <View style={styles.otherWeekFooterPill}>
+              <View
+                style={[
+                  styles.otherWeekFooterPill,
+                  isDark && { backgroundColor: 'rgba(248, 250, 252, 0.14)' },
+                ]}
+              >
                 <Text
-                  style={styles.otherWeekFooterText}
+                  style={[styles.otherWeekFooterText, isDark && { color: '#E2E8F0' }]}
                   numberOfLines={1}
                   maxFontSizeMultiplier={1.05}
                 >
@@ -683,7 +807,15 @@ export const ScheduleScreen: React.FC<Props> = ({
   const hasAnyCourses = courses.length > 0 || Boolean(coupleSchedule);
 
   const activeTermKey = buildTermArchiveKey(academicYear, semesterCode);
-  const gridSurfaceDark = (activeWallpaperPreset.isDark || isDark) && !hasCustomPhotoBg;
+  // Derive grid surface brightness from the actual rendered grid background so weekday header,
+  // left time column, and gridlines always match the grid canvas (even when dark mode + light preset).
+  const isGridEffectivelyDark =
+    appearance.wallpaperPreset === 'none'
+      ? isDark
+      : hasCustomPhotoBg
+        ? isDark || activeWallpaperPreset.isDark
+        : activeWallpaperPreset.isDark;
+  const gridLineColor = isGridEffectivelyDark ? '#1E2D45' : COLORS.borderLight;
   const effectiveGridBg =
     appearance.wallpaperPreset === 'none'
       ? colors.bg
@@ -766,12 +898,14 @@ export const ScheduleScreen: React.FC<Props> = ({
             accessibilityLabel="打开教务无痕同步弹窗"
           >
             <Ionicons name="shield-checkmark-outline" size={15} color={COLORS.oceanDeep} />
-            <Text style={styles.syncHeaderBtnText}>无痕同步</Text>
+            <Text style={styles.syncHeaderBtnText} maxFontSizeMultiplier={1.15}>
+              无痕同步
+            </Text>
           </TouchableOpacity>
         </View>
 
         {/* Mode & View Switcher Bar: Non-Current-Week + Couple Mode + Manual Add */}
-        <View style={styles.modeFilterBar}>
+        <View style={[styles.modeFilterBar, isCompactPhone && { gap: 4 }]}>
           {/* Couple Mode Segment */}
           <View style={styles.coupleSegment}>
             <TouchableOpacity
@@ -781,6 +915,7 @@ export const ScheduleScreen: React.FC<Props> = ({
               <Text
                 style={[styles.segBtnText, viewMode === 'mine' && styles.segBtnTextActive]}
                 numberOfLines={1}
+                maxFontSizeMultiplier={1.1}
               >
                 我的
               </Text>
@@ -801,11 +936,13 @@ export const ScheduleScreen: React.FC<Props> = ({
               <Text
                 style={[
                   styles.segBtnText,
+                  { flexShrink: 1 },
                   viewMode === 'couple' && styles.segBtnTextCoupleActive,
                 ]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
-                minimumFontScale={0.85}
+                minimumFontScale={0.8}
+                maxFontSizeMultiplier={1.1}
               >
                 情侣同屏
               </Text>
@@ -822,9 +959,11 @@ export const ScheduleScreen: React.FC<Props> = ({
                 <Text
                   style={[
                     styles.segBtnText,
+                    { flexShrink: 1 },
                     viewMode === 'partner' && styles.segBtnTextCoupleActive,
                   ]}
                   numberOfLines={1}
+                  maxFontSizeMultiplier={1.1}
                 >
                   {partnerName}
                 </Text>
@@ -843,6 +982,7 @@ export const ScheduleScreen: React.FC<Props> = ({
           <TouchableOpacity
             style={[
               styles.filterTogglePill,
+              isCompactPhone && { paddingHorizontal: 7, gap: 3 },
               showNonCurrentWeek && styles.filterTogglePillActive,
             ]}
             onPress={handleToggleNonCurrentWeek}
@@ -857,6 +997,8 @@ export const ScheduleScreen: React.FC<Props> = ({
                 styles.filterToggleText,
                 showNonCurrentWeek && styles.filterToggleTextActive,
               ]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.1}
             >
               非本周
             </Text>
@@ -864,7 +1006,7 @@ export const ScheduleScreen: React.FC<Props> = ({
 
           {/* Manual add course quick button */}
           <TouchableOpacity
-            style={styles.addCourseHeaderPill}
+            style={[styles.addCourseHeaderPill, isCompactPhone && { paddingHorizontal: 7 }]}
             onPress={() =>
               setManualModalState({
                 visible: true,
@@ -875,7 +1017,13 @@ export const ScheduleScreen: React.FC<Props> = ({
             }
           >
             <Ionicons name="add" size={15} color={COLORS.white} />
-            <Text style={styles.addCourseHeaderText}>加课</Text>
+            <Text
+              style={styles.addCourseHeaderText}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.1}
+            >
+              加课
+            </Text>
           </TouchableOpacity>
         </View>
 
@@ -1156,7 +1304,7 @@ export const ScheduleScreen: React.FC<Props> = ({
                             style={[styles.todayChipSub, { color: colors.textSecondary }]}
                             numberOfLines={1}
                           >
-                            {c.location}
+                            {c.customLocation?.trim() || c.location}
                           </Text>
                         </TouchableOpacity>
                       );
@@ -1170,17 +1318,20 @@ export const ScheduleScreen: React.FC<Props> = ({
           <View
             style={[
               styles.dayHeaderRow,
-              { backgroundColor: colors.surface, borderBottomColor: colors.border },
-              gridSurfaceDark && { backgroundColor: '#0F172A', borderBottomColor: '#1E293B' },
+              {
+                paddingRight: gridRightPad,
+                backgroundColor: isGridEffectivelyDark ? '#0F172A' : COLORS.surface,
+                borderBottomColor: isGridEffectivelyDark ? '#1E293B' : COLORS.border,
+              },
             ]}
           >
-            <View style={{ width: TIME_COL_WIDTH, alignItems: 'center', justifyContent: 'center' }}>
+            <View style={{ width: timeColWidth, alignItems: 'center', justifyContent: 'center' }}>
               <Text
                 style={[
                   styles.monthLabel,
-                  { color: colors.textMuted },
-                  gridSurfaceDark && { color: '#94A3B8' },
+                  { color: isGridEffectivelyDark ? '#94A3B8' : COLORS.textSecondary },
                 ]}
+                maxFontSizeMultiplier={1.1}
               >
                 {weekDates[0].getMonth() + 1}月
               </Text>
@@ -1188,6 +1339,11 @@ export const ScheduleScreen: React.FC<Props> = ({
             {DAY_LABELS.map((label, idx) => {
               const isToday = selectedWeek === currentWeek && idx + 1 === todayDow;
               const res = weekResolutions[idx];
+              const badgeShort = res.badgeText
+                ? res.badgeText.length > 4
+                  ? res.badgeText.slice(0, 4)
+                  : res.badgeText
+                : formatShortDate(weekDates[idx]);
               return (
                 <TouchableOpacity
                   key={label}
@@ -1197,33 +1353,54 @@ export const ScheduleScreen: React.FC<Props> = ({
                     styles.dayHeaderCell,
                     { width: colWidth },
                     isToday && styles.dayHeaderCellToday,
-                    res.isHoliday && !isToday && { backgroundColor: isDark ? '#450A0A' : '#FEF2F2', borderRadius: 6 },
-                    res.isMakeup && !isToday && { backgroundColor: isDark ? '#451A03' : '#FFFBEB', borderRadius: 6 },
+                    res.isHoliday &&
+                      !isToday && {
+                        backgroundColor: isGridEffectivelyDark ? '#450A0A' : '#FEF2F2',
+                        borderRadius: 6,
+                      },
+                    res.isMakeup &&
+                      !isToday && {
+                        backgroundColor: isGridEffectivelyDark ? '#451A03' : '#FFFBEB',
+                        borderRadius: 6,
+                      },
                   ]}
                 >
                   <Text
                     style={[
                       styles.dayHeaderText,
-                      { color: colors.textPrimary },
-                      gridSurfaceDark && { color: '#F8FAFC' },
+                      { color: isGridEffectivelyDark ? '#F8FAFC' : COLORS.textPrimary },
                       isToday && styles.dayHeaderTextToday,
-                      res.isHoliday && !isToday && { color: '#DC2626' },
-                      res.isMakeup && !isToday && { color: '#D97706' },
+                      res.isHoliday &&
+                        !isToday && { color: isGridEffectivelyDark ? '#FCA5A5' : '#DC2626' },
+                      res.isMakeup &&
+                        !isToday && { color: isGridEffectivelyDark ? '#FCD34D' : '#D97706' },
                     ]}
+                    maxFontSizeMultiplier={1.1}
                   >
                     周{label}
                   </Text>
                   <Text
                     style={[
                       styles.dayDateText,
-                      { color: colors.textMuted },
+                      { color: isGridEffectivelyDark ? '#94A3B8' : COLORS.textMuted },
                       isToday && styles.dayDateTextToday,
-                      res.isHoliday && !isToday && { color: '#DC2626', fontWeight: '700' },
-                      res.isMakeup && !isToday && { color: '#B45309', fontWeight: '700' },
+                      res.isHoliday &&
+                        !isToday && {
+                          color: isGridEffectivelyDark ? '#FECACA' : '#DC2626',
+                          fontWeight: '700',
+                        },
+                      res.isMakeup &&
+                        !isToday && {
+                          color: isGridEffectivelyDark ? '#FDE68A' : '#B45309',
+                          fontWeight: '700',
+                        },
                     ]}
                     numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                    maxFontSizeMultiplier={1.1}
                   >
-                    {res.badgeText ? res.badgeText.slice(0, 5) : formatShortDate(weekDates[idx])}
+                    {badgeShort}
                   </Text>
                 </TouchableOpacity>
               );
@@ -1238,10 +1415,10 @@ export const ScheduleScreen: React.FC<Props> = ({
               { backgroundColor: effectiveGridBg },
             ]}
           >
-            {hasCustomPhotoBg && appearance.customBackgroundUri && (
+            {hasCustomPhotoBg && resolvedCustomBgUri && (
               <>
                 <Image
-                  source={{ uri: appearance.customBackgroundUri }}
+                  source={{ uri: resolvedCustomBgUri }}
                   style={StyleSheet.absoluteFill}
                   resizeMode="cover"
                 />
@@ -1250,7 +1427,7 @@ export const ScheduleScreen: React.FC<Props> = ({
                   style={[
                     StyleSheet.absoluteFill,
                     {
-                      backgroundColor: activeWallpaperPreset.isDark
+                      backgroundColor: isGridEffectivelyDark
                         ? `rgba(15, 23, 42, ${appearance.backgroundDimOpacity ?? 0.25})`
                         : `rgba(255, 255, 255, ${appearance.backgroundDimOpacity ?? 0.25})`,
                     },
@@ -1259,24 +1436,46 @@ export const ScheduleScreen: React.FC<Props> = ({
               </>
             )}
             <ScrollView style={styles.gridScroll} contentContainerStyle={{ paddingBottom: 24 }}>
-              <View style={styles.gridBody}>
+              <View style={[styles.gridBody, { paddingRight: gridRightPad }]}>
                 {/* Left Period Column */}
-                <View style={{ width: TIME_COL_WIDTH }}>
+                <View style={{ width: timeColWidth }}>
                   {Array.from({ length: visibleSections }, (_, i) => {
                     const sec = i + 1;
                     const p = periods.find((item) => item.section === sec);
                     return (
-                      <View key={sec} style={styles.timeCell}>
+                      <View
+                        key={sec}
+                        style={[styles.timeCell, { borderBottomColor: gridLineColor }]}
+                      >
                         <Text
                           style={[
                             styles.sectionNum,
-                            activeWallpaperPreset.isDark && !hasCustomPhotoBg && { color: '#E2E8F0' },
+                            { color: isGridEffectivelyDark ? '#E2E8F0' : COLORS.textSecondary },
                           ]}
+                          maxFontSizeMultiplier={1.1}
                         >
                           {sec}
                         </Text>
-                        <Text style={styles.sectionTime}>{p?.start ?? ''}</Text>
-                        {p?.end ? <Text style={styles.sectionEndTime}>{p.end}</Text> : null}
+                        <Text
+                          style={[
+                            styles.sectionTime,
+                            { color: isGridEffectivelyDark ? '#94A3B8' : COLORS.textSecondary },
+                          ]}
+                          maxFontSizeMultiplier={1.05}
+                        >
+                          {p?.start ?? ''}
+                        </Text>
+                        {p?.end ? (
+                          <Text
+                            style={[
+                              styles.sectionEndTime,
+                              { color: isGridEffectivelyDark ? '#64748B' : COLORS.textMuted },
+                            ]}
+                            maxFontSizeMultiplier={1.05}
+                          >
+                            {p.end}
+                          </Text>
+                        ) : null}
                       </View>
                     );
                   })}
@@ -1290,7 +1489,12 @@ export const ScheduleScreen: React.FC<Props> = ({
                       key={`row-${sIdx}`}
                       style={[
                         styles.gridRowLine,
-                        { top: sIdx * ROW_HEIGHT, height: ROW_HEIGHT, flexDirection: 'row' },
+                        {
+                          top: sIdx * ROW_HEIGHT,
+                          height: ROW_HEIGHT,
+                          flexDirection: 'row',
+                          borderBottomColor: gridLineColor,
+                        },
                       ]}
                     >
                       {Array.from({ length: 7 }, (__, dIdx) => (
@@ -1301,7 +1505,7 @@ export const ScheduleScreen: React.FC<Props> = ({
                             width: colWidth,
                             height: ROW_HEIGHT,
                             borderRightWidth: StyleSheet.hairlineWidth,
-                            borderRightColor: COLORS.borderLight,
+                            borderRightColor: gridLineColor,
                           }}
                           onPress={() => {
                             const startSec = sIdx + 1;
@@ -1338,10 +1542,33 @@ export const ScheduleScreen: React.FC<Props> = ({
                         <View
                           key={`free-${free.dayOfWeek}-${free.startSection}`}
                           pointerEvents="none"
-                          style={[styles.coupleFreeCard, { top, left, width, height }]}
+                          style={[
+                            styles.coupleFreeCard,
+                            isGridEffectivelyDark && {
+                              borderColor: '#9D174D',
+                              backgroundColor: 'rgba(80, 7, 36, 0.55)',
+                            },
+                            { top, left, width, height },
+                          ]}
                         >
-                          <Text style={styles.coupleFreeText}>♡ 共同没课</Text>
-                          <Text style={styles.coupleFreeSub}>{free.startText}</Text>
+                          <Text
+                            style={[
+                              styles.coupleFreeText,
+                              isGridEffectivelyDark && { color: '#F9A8D4' },
+                            ]}
+                            maxFontSizeMultiplier={1.1}
+                          >
+                            ♡ 共同没课
+                          </Text>
+                          <Text
+                            style={[
+                              styles.coupleFreeSub,
+                              isGridEffectivelyDark && { color: '#FBCFE8' },
+                            ]}
+                            maxFontSizeMultiplier={1.1}
+                          >
+                            {free.startText}
+                          </Text>
                         </View>
                       );
                     })}
@@ -1408,6 +1635,7 @@ export const ScheduleScreen: React.FC<Props> = ({
         settings={settings}
         coupleSchedule={coupleSchedule}
         onClose={() => setCoupleModalOpen(false)}
+        onDismiss={flushPendingModalAction}
         onSaveCoupleSchedule={(profile) => {
           onSaveCoupleSchedule(profile);
           if (profile) {
@@ -1415,7 +1643,12 @@ export const ScheduleScreen: React.FC<Props> = ({
           }
         }}
         onUpdateSettings={onUpdateSettings}
-        onOpenPartnerEphemeralSync={onOpenPartnerSync}
+        onOpenPartnerEphemeralSync={(nickname) =>
+          handoffAfterModalClose(
+            () => setCoupleModalOpen(false),
+            () => onOpenPartnerSync(nickname)
+          )
+        }
       />
 
       <EmptyClassroomModal
@@ -1428,10 +1661,13 @@ export const ScheduleScreen: React.FC<Props> = ({
         currentWeek={currentWeek}
         settings={settings}
         onClose={() => setEmptyRoomModalOpen(false)}
-        onRequestLiveQuery={(params) => {
-          setEmptyRoomModalOpen(false);
-          setTimeout(() => onRequestEmptyClassroomQuery(params), 120);
-        }}
+        onDismiss={flushPendingModalAction}
+        onRequestLiveQuery={(params) =>
+          handoffAfterModalClose(
+            () => setEmptyRoomModalOpen(false),
+            () => onRequestEmptyClassroomQuery(params)
+          )
+        }
       />
 
       <CampusCourseSearchModal
@@ -1441,10 +1677,13 @@ export const ScheduleScreen: React.FC<Props> = ({
         academicYear={academicYear}
         semesterCode={semesterCode}
         onClose={() => setCampusSearchModalOpen(false)}
-        onRequestLiveSearch={(query) => {
-          setCampusSearchModalOpen(false);
-          setTimeout(() => onRequestCampusCourseSearch(query), 120);
-        }}
+        onDismiss={flushPendingModalAction}
+        onRequestLiveSearch={(query) =>
+          handoffAfterModalClose(
+            () => setCampusSearchModalOpen(false),
+            () => onRequestCampusCourseSearch(query)
+          )
+        }
         onAddAuditCourse={onAddManualCourse}
       />
 
@@ -1469,7 +1708,13 @@ export const ScheduleScreen: React.FC<Props> = ({
         visible={appearanceModalOpen}
         settings={settings}
         onUpdateSettings={onUpdateSettings}
-        onOpenPosterExport={() => setPosterModalOpen(true)}
+        onOpenPosterExport={() =>
+          handoffAfterModalClose(
+            () => setAppearanceModalOpen(false),
+            () => setPosterModalOpen(true)
+          )
+        }
+        onDismiss={flushPendingModalAction}
         onClose={() => setAppearanceModalOpen(false)}
       />
 

@@ -1,4 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Notifications from 'expo-notifications';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { Component, ErrorInfo, ReactNode, useEffect, useRef, useState } from 'react';
 import {
@@ -79,6 +81,8 @@ const APP_DISTRIBUTION = (process.env.EXPO_PUBLIC_APP_DISTRIBUTION || 'sideload'
 const IS_APPLE_OFFICIAL_STORE =
   Platform.OS === 'ios' && (APP_DISTRIBUTION === 'testflight' || APP_DISTRIBUTION === 'appstore');
 const IOS_APP_STORE_ID = (process.env.EXPO_PUBLIC_IOS_APP_STORE_ID || '').trim();
+
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 const TABS: {
   key: TabKey;
@@ -185,6 +189,7 @@ function MainApp() {
         if (mounted) {
           setReady(true);
           confirmActiveOtaBootIfNeeded();
+          void SplashScreen.hideAsync().catch(() => {});
         }
       }
       void refreshRemoteCampusCalendar().catch(() => {});
@@ -249,10 +254,11 @@ function MainApp() {
   useEffect(() => {
     if (!ready || autoUpdateCheckedRef.current) return;
     if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
-    autoUpdateCheckedRef.current = true;
 
     const ac = new AbortController();
     const timer = setTimeout(() => {
+      if (autoUpdateCheckedRef.current) return;
+      autoUpdateCheckedRef.current = true;
       const runningVer = getEffectiveRunningVersion(NATIVE_APP_VERSION);
       void checkForAppUpdate(runningVer, Platform.OS, { signal: ac.signal, timeoutMs: 8_000 })
         .then((res) => {
@@ -397,12 +403,18 @@ function MainApp() {
       return;
     }
 
-    const diffReport = computeScheduleDiff(
-      appData.courses,
-      result.courses,
-      result.termLabel,
-      result.receipt.syncedAtIso
-    );
+    const isSameTermSync =
+      appData.courses.length > 0 &&
+      appData.academicYear === result.academicYear &&
+      appData.semesterCode === result.semesterCode;
+    const diffReport = isSameTermSync
+      ? computeScheduleDiff(
+          appData.courses,
+          result.courses,
+          result.termLabel,
+          result.receipt.syncedAtIso
+        )
+      : null;
 
     mutateAppData((prev) => {
       const nextArchives = snapshotActiveTermToArchive(prev);
@@ -465,7 +477,7 @@ function MainApp() {
         grades: result.grades.length > 0 ? result.grades : prev.grades,
         graduationAudit: result.graduationAudit ?? prev.graduationAudit,
         emptyClassroomSnapshot: result.emptyClassroomSnapshot ?? prev.emptyClassroomSnapshot,
-        lastScheduleDiff: diffReport ?? prev.lastScheduleDiff,
+        lastScheduleDiff: termChanged ? null : (diffReport ?? prev.lastScheduleDiff),
         termLabel: result.termLabel,
         academicYear: result.academicYear,
         semesterCode: result.semesterCode,
@@ -639,7 +651,7 @@ function MainApp() {
             }`
           : res.keychainAccessible
             ? `\n共享钥匙串通道：已连通（无需 App Group，兼容侧载签名）`
-            : '\n\n⚠️ 当前签名未授予 App Group 且共享钥匙串不可用，桌面小组件可能无法读取课程；请覆盖安装最新 v1.5.2 IPA 并移除旧挂件重新添加。'
+            : '\n\n⚠️ 当前签名未授予 App Group 且共享钥匙串不可用，桌面小组件可能无法读取课程；请覆盖安装最新 IPA 并移除旧挂件重新添加。'
         : '';
     Alert.alert(
       '桌面小组件与实时状态已刷新',
@@ -674,7 +686,9 @@ function MainApp() {
 
   const handleClearAll = async () => {
     try {
-      await cancelAllScheduledAlarms();
+      await cancelAllScheduledAlarms(appData.alarms);
+      // Full clear-all also cancels Course Todo DDL notifications cleanly
+      await Notifications.cancelAllScheduledNotificationsAsync();
     } catch (err) {
       console.warn('Cancel alarms during clear warning:', err);
     }
@@ -815,9 +829,15 @@ const ThemedMainShell: React.FC<{
   onDismissUpdateVersion,
 }) => {
   const { colors } = useAppTheme();
+  const [scheduleTopColor, setScheduleTopColor] = useState<string | null>(null);
+  const effectiveTopColor =
+    activeTab === 'schedule' && scheduleTopColor ? scheduleTopColor : colors.oceanDeep;
 
   return (
-    <SafeAreaView style={[styles.safeRoot, { backgroundColor: colors.oceanDeep }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView
+      style={[styles.safeRoot, { backgroundColor: effectiveTopColor }]}
+      edges={['top', 'left', 'right']}
+    >
       <StatusBar style="light" />
 
       {/* Keep visited tabs mounted (display toggle) to preserve scroll & filter state */}
@@ -852,6 +872,7 @@ const ThemedMainShell: React.FC<{
               onDismissScheduleDiff={onDismissScheduleDiff}
               onRequestEmptyClassroomQuery={onRequestEmptyClassroomQuery}
               onRequestCampusCourseSearch={onRequestCampusCourseSearch}
+              onHeaderColorChange={setScheduleTopColor}
             />
           </View>
         )}
@@ -911,8 +932,14 @@ const ThemedMainShell: React.FC<{
       </View>
 
       {/* Bottom Tab Bar */}
-      <SafeAreaView style={[styles.tabBarSafe, { backgroundColor: colors.surface }]} edges={['bottom']}>
-        <View style={[styles.tabBar, { backgroundColor: colors.surface, borderTopColor: colors.border }]}>
+      <SafeAreaView
+        style={[
+          styles.tabBarSafe,
+          { backgroundColor: colors.surface, borderTopColor: colors.border },
+        ]}
+        edges={['bottom']}
+      >
+        <View style={[styles.tabBar, { backgroundColor: colors.surface }]}>
           {TABS.map((tab) => {
             const focused = activeTab === tab.key;
             return (
@@ -930,10 +957,12 @@ const ThemedMainShell: React.FC<{
                   color={focused ? colors.oceanPrimary : colors.textMuted}
                 />
                 <Text
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.2}
                   style={[
                     styles.tabLabel,
-                    { color: focused ? colors.oceanPrimary : colors.textMuted },
                     focused && styles.tabLabelActive,
+                    { color: focused ? colors.oceanPrimary : colors.textMuted },
                   ]}
                 >
                   {tab.label}

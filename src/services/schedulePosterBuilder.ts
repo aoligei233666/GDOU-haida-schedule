@@ -1,9 +1,10 @@
 import {
   DAY_LABELS,
   getActivePeriods,
+  getDefaultTermStartDate,
   WALLPAPER_PRESETS,
 } from '../constants/gdouTimetable';
-import { COURSE_PALETTE } from '../theme/colors';
+import { COURSE_PALETTE_DARK, COURSE_PALETTE_LIGHT } from '../theme/colors';
 import {
   AppSettings,
   CoupleScheduleProfile,
@@ -11,7 +12,12 @@ import {
   ScheduleViewMode,
 } from '../types/models';
 import { resolveEffectiveScheduleDate } from './academicCalendar';
-import { formatShortDate, getDateForWeekAndDay } from './scheduleParser';
+import {
+  formatShortDate,
+  getDateForWeekAndDay,
+  isCourseSchedulable,
+  parseLocalDateStrict,
+} from './scheduleParser';
 import { buildTimetableClusters } from './timetableCluster';
 
 export interface SchedulePosterInput {
@@ -22,10 +28,11 @@ export interface SchedulePosterInput {
   viewMode: ScheduleViewMode;
   settings: AppSettings;
   customPhotoDataUri?: string | null;
+  appIsDark?: boolean;
 }
 
 /**
- * Generates a self-contained HTML page that renders a crisp 1240×2200 Retina PNG
+ * Generates a self-contained HTML page that renders a crisp 1240×2160 Retina PNG
  * of the entire weekly GDOU timetable on an HTML5 Canvas (never clipped by ScrollView,
  * works identically on Android & iOS without fragile Fabric view-shot libraries)
  * and posts `{ type: 'POSTER_READY', dataUrl }` back to React Native.
@@ -39,14 +46,50 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     viewMode,
     settings,
     customPhotoDataUri,
+    appIsDark,
   } = input;
 
   const periods = getActivePeriods(settings);
   const partnerCourses = coupleSchedule?.courses ?? [];
   const showNonCurrentWeek = settings.showNonCurrentWeekCourses !== false;
+  const safeTermStart = parseLocalDateStrict(settings.termStartDate)
+    ? settings.termStartDate
+    : getDefaultTermStartDate();
+
+  const weekResolutions = Array.from({ length: 7 }, (_, i) => {
+    const dt = getDateForWeekAndDay(safeTermStart, selectedWeek, i + 1);
+    const resolved = resolveEffectiveScheduleDate(
+      dt,
+      safeTermStart,
+      settings.totalWeeks,
+      settings.calendarOverrides
+    );
+    return { dt, resolved };
+  });
+
+  const projectForPoster = (list: CourseItem[]): CourseItem[] => {
+    const out: CourseItem[] = [];
+    for (let dIdx = 0; dIdx < 7; dIdx++) {
+      const { resolved } = weekResolutions[dIdx];
+      const colDay = dIdx + 1;
+      if (resolved.isHoliday) continue;
+      for (const c of list) {
+        if (!isCourseSchedulable(c) || c.dayOfWeek !== resolved.effectiveDayOfWeek) continue;
+        if (resolved.isMakeup) {
+          if (c.weeks.includes(resolved.effectiveWeek)) {
+            out.push({ ...c, id: `${c.id}-makeup-${colDay}`, dayOfWeek: colDay, weeks: [selectedWeek] });
+          }
+        } else {
+          out.push(c);
+        }
+      }
+    }
+    return out;
+  };
+
   const clusters = buildTimetableClusters({
-    myCourses: courses,
-    partnerCourses,
+    myCourses: projectForPoster(courses),
+    partnerCourses: projectForPoster(partnerCourses),
     selectedWeek,
     showNonCurrentWeek,
     viewMode,
@@ -58,26 +101,24 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
   );
   const totalSections = Math.max(12, maxCourseSec, periods.length);
 
-  const weekColumns = Array.from({ length: 7 }, (_, i) => {
-    const dt = getDateForWeekAndDay(settings.termStartDate, selectedWeek, i + 1);
-    const resolved = resolveEffectiveScheduleDate(
-      dt,
-      settings.termStartDate,
-      settings.totalWeeks,
-      settings.calendarOverrides
-    );
-    return {
-      dayLabel: `周${DAY_LABELS[i]}`,
-      dateText: formatShortDate(dt),
-      badge: resolved.badgeText,
-      isHoliday: resolved.isHoliday,
-      isMakeup: resolved.isMakeup,
-    };
-  });
+  const weekColumns = weekResolutions.map(({ dt, resolved }, i) => ({
+    dayLabel: `周${DAY_LABELS[i]}`,
+    dateText: formatShortDate(dt),
+    badge: resolved.badgeText,
+    isHoliday: resolved.isHoliday,
+    isMakeup: resolved.isMakeup,
+  }));
 
   const appearance = settings.appearance;
   const presetInfo =
     WALLPAPER_PRESETS.find((p) => p.key === appearance.wallpaperPreset) ?? WALLPAPER_PRESETS[0];
+  const isEffectiveDark =
+    appearance.wallpaperPreset === 'none'
+      ? Boolean(appIsDark ?? settings.themePreference === 'dark')
+      : appearance.wallpaperPreset === 'custom_photo'
+        ? Boolean(appIsDark ?? settings.themePreference === 'dark') || Boolean(presetInfo.isDark)
+        : Boolean(presetInfo.isDark);
+  const activeCoursePalette = isEffectiveDark ? COURSE_PALETTE_DARK : COURSE_PALETTE_LIGHT;
 
   const payload = {
     width: 1240,
@@ -94,9 +135,9 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     weekColumns,
     preset: {
       key: appearance.wallpaperPreset,
-      bgColor: presetInfo.bgColor,
+      bgColor: appearance.wallpaperPreset === 'none' && isEffectiveDark ? '#09111E' : presetInfo.bgColor,
       accentColor: presetInfo.accentColor,
-      isDark: Boolean(presetInfo.isDark),
+      isDark: isEffectiveDark,
       dimOpacity: Math.min(0.75, Math.max(0, appearance.backgroundDimOpacity ?? 0.25)),
       cardOpacity: Math.min(1, Math.max(0.65, appearance.cardOpacity ?? 0.94)),
       customPhotoDataUri:
@@ -104,33 +145,59 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     },
     cards: clusters.map((cl) => {
       const p = cl.primary;
-      const palette = COURSE_PALETTE[p.course.colorIndex % COURSE_PALETTE.length];
+      const rawColorIdx =
+        typeof p.course.customColorIndex === 'number'
+          ? p.course.customColorIndex
+          : p.course.colorIndex;
+      const palette =
+        activeCoursePalette[Math.abs(rawColorIdx || 0) % activeCoursePalette.length];
       let bg = palette.bg;
       let border = palette.border;
       let text = palette.text;
       let subtext = palette.subtext;
       if (!p.isCurrentWeek) {
-        bg = '#F1F5F9';
-        border = '#94A3B8';
-        text = '#475569';
-        subtext = '#64748B';
+        if (isEffectiveDark) {
+          bg = '#1E293B';
+          border = '#475569';
+          text = '#CBD5E1';
+          subtext = '#94A3B8';
+        } else {
+          bg = '#F1F5F9';
+          border = '#94A3B8';
+          text = '#475569';
+          subtext = '#64748B';
+        }
       } else if (cl.isSameCourseTogether && viewMode === 'couple') {
-        bg = '#FFF1F2';
-        border = '#E11D48';
-        text = '#881337';
-        subtext = '#BE123C';
+        if (isEffectiveDark) {
+          bg = '#4C0D23';
+          border = '#FB7185';
+          text = '#FFE4E6';
+          subtext = '#FDA4AF';
+        } else {
+          bg = '#FFF1F2';
+          border = '#E11D48';
+          text = '#881337';
+          subtext = '#BE123C';
+        }
       } else if (p.owner === 'partner') {
-        bg = '#FCE7F3';
-        border = '#EC4899';
-        text = '#831843';
-        subtext = '#BE185D';
+        if (isEffectiveDark) {
+          bg = '#4C1433';
+          border = '#F472B6';
+          text = '#FCE7F3';
+          subtext = '#F9A8D4';
+        } else {
+          bg = '#FCE7F3';
+          border = '#EC4899';
+          text = '#831843';
+          subtext = '#BE185D';
+        }
       }
       return {
         dayOfWeek: cl.dayOfWeek,
         startSection: cl.startSection,
         endSection: cl.endSection,
         name: p.course.name,
-        location: p.course.location,
+        location: p.course.customLocation?.trim() || p.course.location,
         teacher: p.course.teacher,
         isCurrentWeek: p.isCurrentWeek,
         isAudit: Boolean(p.course.isAudit),
@@ -143,7 +210,11 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     }),
   };
 
-  const payloadJson = JSON.stringify(payload).replace(/<\/script/gi, '<\\/script');
+  const payloadJson = JSON.stringify(payload)
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -152,8 +223,9 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: #0f172a; display: flex; align-items: center; justify-content: center; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; }
-  canvas { width: 100%; max-width: 440px; height: auto; border-radius: 14px; box-shadow: 0 12px 36px rgba(0,0,0,0.35); display: block; }
+  html, body { background: #0f172a; width: 100%; min-height: 100%; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; }
+  body { padding: 14px 12px 24px; }
+  canvas { width: 100%; max-width: 440px; height: auto; margin: 0 auto; border-radius: 14px; box-shadow: 0 12px 36px rgba(0,0,0,0.35); display: block; }
 </style>
 </head>
 <body>
@@ -204,15 +276,15 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
       grad.addColorStop(0, '#D1FAE5'); grad.addColorStop(0.5, '#ECFDF5'); grad.addColorStop(1, '#E0F2FE');
     } else if (DATA.preset.key === 'sakura_couple') {
       grad.addColorStop(0, '#FCE7F3'); grad.addColorStop(0.5, '#FDF2F8'); grad.addColorStop(1, '#FFF1F2');
-    } else if (DATA.preset.key === 'deep_sea') {
-      grad.addColorStop(0, '#0B1120'); grad.addColorStop(1, '#1E293B');
+    } else if (DATA.preset.key === 'deep_sea' || DATA.preset.isDark) {
+      grad.addColorStop(0, '#09111E'); grad.addColorStop(1, '#111C2E');
     } else {
       grad.addColorStop(0, '#F4F7FB'); grad.addColorStop(1, '#EEF4FB');
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
 
-    if (bgImg) {
+    if (bgImg && bgImg.width > 0 && bgImg.height > 0) {
       var scale = Math.max(W / bgImg.width, H / bgImg.height);
       var dw = bgImg.width * scale;
       var dh = bgImg.height * scale;
@@ -226,8 +298,8 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     // 2) Header banner
     var headerH = 210;
     var hGrad = ctx.createLinearGradient(0, 0, W, headerH);
-    hGrad.addColorStop(0, '#003B90');
-    hGrad.addColorStop(1, '#0284C7');
+    hGrad.addColorStop(0, DATA.preset.isDark ? '#061B2E' : '#003B90');
+    hGrad.addColorStop(1, DATA.preset.isDark ? '#0C4A6E' : '#0284C7');
     ctx.fillStyle = hGrad;
     ctx.fillRect(0, 0, W, headerH);
 
@@ -251,17 +323,21 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     var footerH = 74;
     var rowH = Math.floor((H - gridTop - footerH - 16) / DATA.totalSections);
 
-    ctx.fillStyle = DATA.preset.isDark ? 'rgba(15,23,42,0.84)' : 'rgba(255,255,255,0.88)';
+    ctx.fillStyle = DATA.preset.isDark ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.88)';
     ctx.fillRect(0, headerH, W, 108);
 
     for (var d = 0; d < 7; d++) {
       var col = DATA.weekColumns[d];
       var cx = marginX + timeColW + d * colW + colW / 2;
       ctx.textAlign = 'center';
-      ctx.fillStyle = col.isHoliday ? '#DC2626' : (col.isMakeup ? '#D97706' : (DATA.preset.isDark ? '#F8FAFC' : '#0F172A'));
+      ctx.fillStyle = col.isHoliday
+        ? (DATA.preset.isDark ? '#FCA5A5' : '#DC2626')
+        : (col.isMakeup ? (DATA.preset.isDark ? '#FCD34D' : '#D97706') : (DATA.preset.isDark ? '#F8FAFC' : '#0F172A'));
       ctx.font = '700 30px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       ctx.fillText(col.dayLabel, cx, headerH + 44);
-      ctx.fillStyle = DATA.preset.isDark ? '#94A3B8' : '#64748B';
+      ctx.fillStyle = col.isHoliday
+        ? (DATA.preset.isDark ? '#FECACA' : '#DC2626')
+        : (col.isMakeup ? (DATA.preset.isDark ? '#FDE68A' : '#B45309') : (DATA.preset.isDark ? '#94A3B8' : '#64748B'));
       ctx.font = '500 23px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       ctx.fillText(col.badge ? col.badge.slice(0, 6) : col.dateText, cx, headerH + 84);
     }

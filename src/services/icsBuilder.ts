@@ -31,14 +31,26 @@ function escapeIcsText(text: string): string {
     .replace(/;/g, '\\;');
 }
 
-function sanitizeUidSegment(raw: string): string {
-  const ascii = String(raw ?? '').replace(/[^A-Za-z0-9._-]/g, '');
-  if (ascii.length > 0) return ascii.slice(0, 48);
-  let hash = 0;
+function hashSegment(raw: string): string {
+  let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
-    hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
   }
   return `h${hash.toString(16)}`;
+}
+
+function sanitizeUidSegment(raw: string): string {
+  const source = String(raw ?? '');
+  const ascii = source.replace(/[^A-Za-z0-9._-]/g, '');
+  if (ascii.length === 0) {
+    return hashSegment(source);
+  }
+  if (ascii.length <= 48) {
+    return ascii;
+  }
+  const suffix = `-${hashSegment(source)}`;
+  return `${ascii.slice(0, 48 - suffix.length)}${suffix}`;
 }
 
 function utf8CodePointByteLength(cp: number): number {
@@ -83,7 +95,21 @@ function parseIsoWallClock(iso: string): {
   hour: number;
   minute: number;
 } | null {
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const trimmed = String(iso ?? '').trim();
+  if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    const instant = new Date(trimmed);
+    if (!Number.isFinite(instant.getTime())) return null;
+    // Asia/Shanghai is fixed UTC+08:00 with no DST
+    const shanghai = new Date(instant.getTime() + 8 * 60 * 60 * 1000);
+    return {
+      year: shanghai.getUTCFullYear(),
+      month: shanghai.getUTCMonth() + 1,
+      day: shanghai.getUTCDate(),
+      hour: shanghai.getUTCHours(),
+      minute: shanghai.getUTCMinutes(),
+    };
+  }
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
   if (!m) return null;
   return {
     year: parseInt(m[1], 10),
@@ -125,7 +151,7 @@ export function buildGdouIcsContent(
   now: Date = new Date()
 ): string {
   const dtStamp = formatIcsUtcStamp(now);
-  const reminderMin = Math.max(5, settings.defaultCalendarReminderMinutes || 15);
+  const reminderMin = Math.max(0, settings.defaultCalendarReminderMinutes ?? 15);
   const safeTermStart = sanitizeUidSegment(settings.termStartDate);
 
   const rawLines: string[] = [
@@ -215,5 +241,5 @@ export function buildGdouIcsContent(
   }
 
   rawLines.push('END:VCALENDAR');
-  return rawLines.map((line) => foldIcsLine(line)).join('\r\n');
+  return rawLines.map((line) => foldIcsLine(line)).join('\r\n') + '\r\n';
 }

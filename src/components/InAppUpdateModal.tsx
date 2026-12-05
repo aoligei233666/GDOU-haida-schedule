@@ -31,7 +31,8 @@ import {
   isTrustedGithubReleaseUrl,
   UpdateCheckResult,
 } from '../services/updateService';
-import { COLORS } from '../theme/colors';
+import { AppColorPalette } from '../theme/colors';
+import { useAppTheme } from '../theme/ThemeContext';
 
 interface Props {
   visible: boolean;
@@ -64,6 +65,8 @@ export const InAppUpdateModal: React.FC<Props> = ({
   onDismissVersion,
   onOtaApplied,
 }) => {
+  const { colors, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [manifest, setManifest] = useState<RemoteOtaManifest | null>(null);
   const [checkingManifest, setCheckingManifest] = useState(false);
   const [installedSigners, setInstalledSigners] = useState<InstalledIosSigner[]>([]);
@@ -305,7 +308,7 @@ export const InAppUpdateModal: React.FC<Props> = ({
               <Ionicons
                 name={canDirectOta ? 'flash' : 'cloud-download'}
                 size={26}
-                color={COLORS.oceanPrimary}
+                color={colors.oceanPrimary}
               />
             </View>
             <View style={{ flex: 1 }}>
@@ -332,12 +335,20 @@ export const InAppUpdateModal: React.FC<Props> = ({
               <Ionicons
                 name={canDirectOta ? 'sparkles' : 'layers-outline'}
                 size={14}
-                color={canDirectOta ? '#047857' : COLORS.oceanPrimary}
+                color={canDirectOta ? (isDark ? '#6EE7B7' : '#047857') : colors.oceanPrimary}
               />
               <Text
                 style={[
                   styles.modePillText,
-                  { color: canDirectOta ? '#065F46' : COLORS.oceanDeep },
+                  {
+                    color: canDirectOta
+                      ? isDark
+                        ? '#A7F3D0'
+                        : '#065F46'
+                      : isDark
+                        ? '#E0F2FE'
+                        : colors.oceanDeep,
+                  },
                 ]}
               >
                 {checkingManifest
@@ -370,7 +381,7 @@ export const InAppUpdateModal: React.FC<Props> = ({
               <View style={styles.progressPanel}>
                 <View style={styles.progressHeaderRow}>
                   <View style={styles.progressTitleWrap}>
-                    <ActivityIndicator size="small" color={COLORS.oceanPrimary} />
+                    <ActivityIndicator size="small" color={colors.oceanPrimary} />
                     <Text style={styles.progressTitle}>
                       {downloadingMode === 'ota'
                         ? STAGE_LABEL_MAP[otaStage]
@@ -401,7 +412,7 @@ export const InAppUpdateModal: React.FC<Props> = ({
             {/* Manual reload prompt if auto-reload wasn't intercepted (e.g. Expo Go) */}
             {manualReadyReload && !downloadingMode && (
               <View style={styles.readyBox}>
-                <Ionicons name="checkmark-circle" size={18} color={COLORS.emerald} />
+                <Ionicons name="checkmark-circle" size={18} color={colors.emerald} />
                 <Text style={styles.readyText}>
                   v{updateResult.latestVersion} 已通过 SHA-256 校验，点击下方按钮即可立即重启进入新版本。
                 </Text>
@@ -410,7 +421,7 @@ export const InAppUpdateModal: React.FC<Props> = ({
 
             {errorText && (
               <View style={styles.errorBox}>
-                <Ionicons name="alert-circle" size={16} color={COLORS.danger} />
+                <Ionicons name="alert-circle" size={16} color={colors.danger} />
                 <Text style={styles.errorText}>{errorText}</Text>
               </View>
             )}
@@ -423,7 +434,7 @@ export const InAppUpdateModal: React.FC<Props> = ({
                     style={styles.primaryBtn}
                     onPress={() => void triggerNativeOtaReload()}
                   >
-                    <Ionicons name="refresh" size={18} color={COLORS.white} />
+                    <Ionicons name="refresh" size={18} color={colors.white} />
                     <Text style={styles.primaryBtnText}>立即重启并应用新版本</Text>
                   </TouchableOpacity>
                 ) : (
@@ -437,8 +448,8 @@ export const InAppUpdateModal: React.FC<Props> = ({
                           style={styles.primaryBtn}
                           onPress={() => void handleSignerDirectInstall(primarySigner)}
                         >
-                          <Ionicons name="sparkles" size={17} color={COLORS.white} />
-                          <Text style={styles.primaryBtnText}>
+                          <Ionicons name="sparkles" size={17} color={colors.white} />
+                          <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit>
                             一键交给 {primarySigner.label} 升级安装
                           </Text>
                         </TouchableOpacity>
@@ -459,11 +470,13 @@ export const InAppUpdateModal: React.FC<Props> = ({
                         size={17}
                         color={
                           Platform.OS === 'ios' && !canDirectOta && !isAppleOfficialStore && primarySigner
-                            ? COLORS.oceanPrimary
-                            : COLORS.white
+                            ? colors.oceanPrimary
+                            : colors.white
                         }
                       />
                       <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
                         style={
                           Platform.OS === 'ios' && !canDirectOta && !isAppleOfficialStore && primarySigner
                             ? styles.secondaryActionText
@@ -507,7 +520,7 @@ export const InAppUpdateModal: React.FC<Props> = ({
                       <Ionicons
                         name={showMoreOptions ? 'chevron-up' : 'chevron-down'}
                         size={14}
-                        color={COLORS.textMuted}
+                        color={colors.textMuted}
                       />
                     </TouchableOpacity>
 
@@ -576,293 +589,300 @@ export const InAppUpdateModal: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.56)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 22,
-  },
-  card: {
-    width: '100%',
-    maxWidth: 400,
-    borderRadius: 20,
-    backgroundColor: COLORS.surface,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.25,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 10,
-  },
-  banner: {
-    backgroundColor: COLORS.oceanDeep,
-    paddingHorizontal: 18,
-    paddingVertical: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  bannerIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    backgroundColor: COLORS.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bannerTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: COLORS.white,
-  },
-  bannerSub: {
-    fontSize: 12,
-    color: '#BAE6FD',
-    marginTop: 2,
-    fontWeight: '600',
-  },
-  closeBtn: {
-    padding: 4,
-  },
-  body: {
-    paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 14,
-  },
-  modePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    marginBottom: 12,
-  },
-  modePillOta: {
-    backgroundColor: COLORS.emeraldLight,
-  },
-  modePillNative: {
-    backgroundColor: COLORS.oceanLight,
-  },
-  modePillText: {
-    flex: 1,
-    fontSize: 11.5,
-    fontWeight: '700',
-    lineHeight: 16,
-  },
-  sectionLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-    marginBottom: 6,
-  },
-  notesScroll: {
-    maxHeight: 155,
-    marginBottom: 12,
-  },
-  noteRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    marginBottom: 6,
-  },
-  noteDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: COLORS.oceanPrimary,
-    marginTop: 7,
-  },
-  noteText: {
-    flex: 1,
-    fontSize: 12.5,
-    color: COLORS.textSecondary,
-    lineHeight: 19,
-  },
-  progressPanel: {
-    backgroundColor: COLORS.bg,
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    marginBottom: 8,
-  },
-  progressHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 10,
-  },
-  progressTitleWrap: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  progressTitle: {
-    flex: 1,
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  cancelText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.danger,
-  },
-  progressTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: COLORS.border,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: COLORS.oceanPrimary,
-  },
-  progressFootRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 6,
-  },
-  progressMeta: {
-    fontSize: 11.5,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-  },
-  progressPct: {
-    fontSize: 12,
-    color: COLORS.oceanPrimary,
-    fontWeight: '800',
-  },
-  readyBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: COLORS.emeraldLight,
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 10,
-  },
-  readyText: {
-    flex: 1,
-    fontSize: 12,
-    color: '#065F46',
-    lineHeight: 17,
-    fontWeight: '600',
-  },
-  errorBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 6,
-    backgroundColor: COLORS.dangerLight,
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 10,
-  },
-  errorText: {
-    flex: 1,
-    fontSize: 12,
-    color: COLORS.danger,
-    lineHeight: 17,
-  },
-  actionsWrap: {
-    gap: 8,
-  },
-  primaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    backgroundColor: COLORS.oceanPrimary,
-    height: 46,
-    borderRadius: 13,
-  },
-  primaryBtnText: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: COLORS.white,
-  },
-  secondaryActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    backgroundColor: COLORS.oceanLight,
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-    height: 42,
-    borderRadius: 12,
-  },
-  secondaryActionText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: COLORS.oceanPrimary,
-  },
-  extraWrap: {
-    alignItems: 'center',
-  },
-  moreToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4,
-  },
-  moreToggleText: {
-    fontSize: 12,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-  },
-  moreRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: 4,
-  },
-  moreChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  moreChipText: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    fontWeight: '600',
-  },
-  footerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderTopWidth: 1,
-    borderTopColor: COLORS.borderLight,
-    marginTop: 4,
-    paddingTop: 10,
-  },
-  footerBtn: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 4,
-  },
-  footerDivider: {
-    width: 1,
-    height: 16,
-    backgroundColor: COLORS.border,
-  },
-  footerMutedText: {
-    fontSize: 13,
-    color: COLORS.textMuted,
-    fontWeight: '600',
-  },
-  footerLaterText: {
-    fontSize: 13,
-    color: COLORS.textSecondary,
-    fontWeight: '700',
-  },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: isDark ? 'rgba(2, 6, 23, 0.72)' : 'rgba(15, 23, 42, 0.56)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 22,
+    },
+    card: {
+      width: '100%',
+      maxWidth: 400,
+      borderRadius: 20,
+      backgroundColor: colors.surface,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: colors.border,
+      overflow: 'hidden',
+      shadowColor: '#000',
+      shadowOpacity: 0.25,
+      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 8 },
+      elevation: 10,
+    },
+    banner: {
+      backgroundColor: colors.oceanDeep,
+      paddingHorizontal: 18,
+      paddingVertical: 18,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    bannerIconWrap: {
+      width: 44,
+      height: 44,
+      borderRadius: 14,
+      backgroundColor: isDark ? colors.surfaceElevated : colors.white,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    bannerTitle: {
+      fontSize: 17,
+      fontWeight: '800',
+      color: colors.white,
+    },
+    bannerSub: {
+      fontSize: 12,
+      color: '#BAE6FD',
+      marginTop: 2,
+      fontWeight: '600',
+    },
+    closeBtn: {
+      padding: 4,
+    },
+    body: {
+      paddingHorizontal: 18,
+      paddingTop: 14,
+      paddingBottom: 14,
+    },
+    modePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: 10,
+      marginBottom: 12,
+    },
+    modePillOta: {
+      backgroundColor: colors.emeraldLight,
+    },
+    modePillNative: {
+      backgroundColor: colors.oceanLight,
+    },
+    modePillText: {
+      flex: 1,
+      fontSize: 11.5,
+      fontWeight: '700',
+      lineHeight: 16,
+    },
+    sectionLabel: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.textPrimary,
+      marginBottom: 6,
+    },
+    notesScroll: {
+      maxHeight: 155,
+      marginBottom: 12,
+    },
+    noteRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 8,
+      marginBottom: 6,
+    },
+    noteDot: {
+      width: 5,
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: colors.oceanPrimary,
+      marginTop: 7,
+    },
+    noteText: {
+      flex: 1,
+      fontSize: 12.5,
+      color: colors.textSecondary,
+      lineHeight: 19,
+    },
+    progressPanel: {
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 12,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      marginBottom: 8,
+    },
+    progressHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginBottom: 10,
+    },
+    progressTitleWrap: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    progressTitle: {
+      flex: 1,
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    cancelText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.danger,
+    },
+    progressTrack: {
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: colors.border,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: colors.oceanPrimary,
+    },
+    progressFootRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      marginTop: 6,
+    },
+    progressMeta: {
+      fontSize: 11.5,
+      color: colors.textMuted,
+      fontWeight: '600',
+    },
+    progressPct: {
+      fontSize: 12,
+      color: colors.oceanPrimary,
+      fontWeight: '800',
+    },
+    readyBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: colors.emeraldLight,
+      borderRadius: 10,
+      padding: 10,
+      marginBottom: 10,
+    },
+    readyText: {
+      flex: 1,
+      fontSize: 12,
+      color: isDark ? '#A7F3D0' : '#065F46',
+      lineHeight: 17,
+      fontWeight: '600',
+    },
+    errorBox: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 6,
+      backgroundColor: colors.dangerLight,
+      borderRadius: 10,
+      padding: 10,
+      marginBottom: 10,
+    },
+    errorText: {
+      flex: 1,
+      fontSize: 12,
+      color: colors.danger,
+      lineHeight: 17,
+    },
+    actionsWrap: {
+      gap: 8,
+    },
+    primaryBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 7,
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      minHeight: 46,
+      paddingHorizontal: 14,
+      borderRadius: 13,
+    },
+    primaryBtnText: {
+      fontSize: 14.5,
+      fontWeight: '800',
+      color: colors.white,
+      flexShrink: 1,
+    },
+    secondaryActionBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 7,
+      backgroundColor: colors.oceanLight,
+      borderWidth: 1,
+      borderColor: isDark ? colors.border : '#BAE6FD',
+      minHeight: 42,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+    },
+    secondaryActionText: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: isDark ? '#E0F2FE' : colors.oceanPrimary,
+      flexShrink: 1,
+    },
+    extraWrap: {
+      alignItems: 'center',
+    },
+    moreToggle: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingVertical: 4,
+    },
+    moreToggleText: {
+      fontSize: 12,
+      color: colors.textMuted,
+      fontWeight: '600',
+    },
+    moreRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      justifyContent: 'center',
+      gap: 6,
+      marginTop: 4,
+    },
+    moreChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 8,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    moreChipText: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      fontWeight: '600',
+    },
+    footerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderTopWidth: 1,
+      borderTopColor: colors.borderLight,
+      marginTop: 4,
+      paddingTop: 10,
+    },
+    footerBtn: {
+      flex: 1,
+      alignItems: 'center',
+      paddingVertical: 4,
+    },
+    footerDivider: {
+      width: 1,
+      height: 16,
+      backgroundColor: colors.border,
+    },
+    footerMutedText: {
+      fontSize: 13,
+      color: colors.textMuted,
+      fontWeight: '600',
+    },
+    footerLaterText: {
+      fontSize: 13,
+      color: colors.textSecondary,
+      fontWeight: '700',
+    },
+  });

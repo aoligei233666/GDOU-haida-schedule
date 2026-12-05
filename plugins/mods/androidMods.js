@@ -180,8 +180,11 @@ function withGdouGradleProperties(config) {
 function withGdouAppBuildGradle(config) {
   return withAppBuildGradle(config, (mod) => {
     let contents = mod.modResults.contents;
-    const versionName = config.version || '2.0.0';
-    const versionCode = Number(config.android?.versionCode) || 13;
+    if (!config.version || !config.android?.versionCode) {
+      throw new Error('app.json must define expo.version and expo.android.versionCode');
+    }
+    const versionName = config.version;
+    const versionCode = Number(config.android.versionCode);
 
     contents = contents.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
     contents = contents.replace(/versionName\s+["'][^"']+["']/, `versionName "${versionName}"`);
@@ -278,6 +281,11 @@ function withGdouAndroidNativeFiles(config) {
       fs.writeFileSync(
         path.join(resDir, 'drawable', 'gdou_widget_bg.xml'),
         readAndroidNative(path.join('res', 'drawable', 'gdou_widget_bg.xml')),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(resDir, 'drawable', 'ic_gdou_notification.xml'),
+        readAndroidNative(path.join('res', 'drawable', 'ic_gdou_notification.xml')),
         'utf8'
       );
       fs.writeFileSync(

@@ -10,9 +10,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const manifestPath = process.argv[2];
+const cliArgs = process.argv.slice(2);
+const requireKey = cliArgs.includes('--require-key');
+const manifestPath = cliArgs.find((arg) => !arg.startsWith('--'));
 if (!manifestPath) {
-  console.error('Usage: node scripts/sign-ota-manifest.mjs <path-to-ota-manifest.json>');
+  console.error('Usage: node scripts/sign-ota-manifest.mjs <path-to-ota-manifest.json> [--require-key]');
   process.exit(1);
 }
 
@@ -21,6 +23,10 @@ const localKeyPath = path.join(os.homedir(), '.gdou-keystore', 'ota-ed25519-priv
 const pem = envPem || (fs.existsSync(localKeyPath) ? fs.readFileSync(localKeyPath, 'utf8').trim() : '');
 
 if (!pem) {
+  if (requireKey) {
+    console.error('[sign-ota-manifest] ERROR: --require-key set, but no Ed25519 private key is configured!');
+    process.exit(1);
+  }
   console.log('[sign-ota-manifest] No Ed25519 private key configured; leaving manifest unsigned.');
   process.exit(0);
 }

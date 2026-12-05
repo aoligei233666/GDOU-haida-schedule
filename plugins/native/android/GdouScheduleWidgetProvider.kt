@@ -176,7 +176,10 @@ class GdouScheduleWidgetProvider : AppWidgetProvider() {
           "海大课表 · 第${week}周 $weekday"
         }
 
-        val todayItems = matchedDay?.optJSONArray("items") ?: payload.optJSONArray("todayItems") ?: JSONArray()
+        val payloadDateStr = payload.optString("dateStr", "")
+        val todayItems = matchedDay?.optJSONArray("items")
+          ?: (if (payloadDateStr.isEmpty() || payloadDateStr == todayDateStr) payload.optJSONArray("todayItems") else null)
+          ?: JSONArray()
         val nextClassDayItems = nextDayFromUpcoming?.optJSONArray("items")
           ?: payload.optJSONArray("nextClassDayItems")
           ?: JSONArray()
@@ -382,7 +385,7 @@ object GdouOngoingNotificationHelper {
         Notification.Builder(context)
       }
       val notif = builder
-        .setSmallIcon(context.applicationInfo.icon)
+        .setSmallIcon(R.drawable.ic_gdou_notification)
         .setContentTitle("第${week}周$weekday · $headline")
         .setContentText(subline)
         .setStyle(Notification.BigTextStyle().bigText(bigText.toString()))
@@ -416,14 +419,23 @@ object GdouMediaSaver {
       val resolver = context.contentResolver
       val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
         ?: return JSONObject().put("ok", false).put("error", "无法创建相册图片条目").toString()
-      resolver.openOutputStream(uri)?.use { out ->
-        out.write(bytes)
-        out.flush()
+      try {
+        val output = resolver.openOutputStream(uri)
+          ?: throw IllegalStateException("无法打开相册输出流")
+        output.use { out ->
+          out.write(bytes)
+          out.flush()
+        }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        JSONObject().put("ok", true).put("uri", uri.toString()).toString()
+      } catch (writeErr: Throwable) {
+        try {
+          resolver.delete(uri, null, null)
+        } catch (_: Throwable) {}
+        throw writeErr
       }
-      values.clear()
-      values.put(MediaStore.Images.Media.IS_PENDING, 0)
-      resolver.update(uri, values, null, null)
-      JSONObject().put("ok", true).put("uri", uri.toString()).toString()
     } catch (err: Throwable) {
       JSONObject().put("ok", false).put("error", err.message ?: err.javaClass.simpleName).toString()
     }

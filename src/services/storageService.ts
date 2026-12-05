@@ -5,9 +5,14 @@ import {
   buildTermArchiveKey,
   createInitialAppData,
   mergeCourseCustomizations,
+  normalizeCampusPreset,
+  normalizeCustomPeriods,
+  normalizeTermArchives,
+  normalizeThemePreference,
   SCHEMA_VERSION,
   snapshotActiveTermToArchive,
   switchToArchivedTerm,
+  utf8ByteLength,
 } from './storageHelpers';
 import {
   findForbiddenCredentialKeys,
@@ -22,11 +27,13 @@ export {
   FORBIDDEN_CREDENTIAL_KEYS,
   mergeCourseCustomizations,
   sanitizeForZeroRetention,
+  SCHEMA_VERSION,
   snapshotActiveTermToArchive,
   switchToArchivedTerm,
 };
 
 const STORAGE_KEY = '@gdou_schedule_data_v1';
+let saveWriteQueue: Promise<void> = Promise.resolve();
 
 export async function loadPersistedData(): Promise<PersistedAppData> {
   try {
@@ -49,11 +56,21 @@ export async function loadPersistedData(): Promise<PersistedAppData> {
         : null;
     const mergedSettings = {
       ...defaults.settings,
-      ...(parsed.settings ?? {}),
-      themePreference: parsed.settings?.themePreference ?? 'system',
+      ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}),
+      campusPreset: normalizeCampusPreset(
+        parsed.settings?.campusPreset,
+        defaults.settings.campusPreset
+      ),
+      customPeriods: normalizeCustomPeriods(
+        parsed.settings?.customPeriods,
+        defaults.settings.customPeriods
+      ),
+      themePreference: normalizeThemePreference(parsed.settings?.themePreference),
       appearance: {
         ...DEFAULT_SCHEDULE_APPEARANCE,
-        ...(parsed.settings?.appearance ?? {}),
+        ...(parsed.settings?.appearance && typeof parsed.settings.appearance === 'object'
+          ? parsed.settings.appearance
+          : {}),
       },
       calendarOverrides: Array.isArray(parsed.settings?.calendarOverrides)
         ? parsed.settings.calendarOverrides
@@ -65,10 +82,7 @@ export async function loadPersistedData(): Promise<PersistedAppData> {
     const semesterCode = String(parsed.semesterCode || defaults.semesterCode);
     const termLabel = String(parsed.termLabel || defaults.termLabel);
 
-    const rawArchives =
-      parsed.termArchives && typeof parsed.termArchives === 'object'
-        ? { ...parsed.termArchives }
-        : {};
+    const rawArchives = normalizeTermArchives(parsed.termArchives);
     if (courses.length > 0) {
       const currentKey = buildTermArchiveKey(academicYear, semesterCode);
       if (!rawArchives[currentKey]) {
@@ -109,13 +123,22 @@ export async function loadPersistedData(): Promise<PersistedAppData> {
   }
 }
 
-export async function savePersistedData(data: PersistedAppData): Promise<void> {
+export function savePersistedData(data: PersistedAppData): Promise<void> {
   const sanitized = sanitizeForZeroRetention(data);
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+  const serialized = JSON.stringify(sanitized);
+  const task = saveWriteQueue
+    .catch(() => undefined)
+    .then(() => AsyncStorage.setItem(STORAGE_KEY, serialized));
+  saveWriteQueue = task;
+  return task;
 }
 
-export async function clearAllLocalData(): Promise<void> {
-  await AsyncStorage.removeItem(STORAGE_KEY);
+export function clearAllLocalData(): Promise<void> {
+  const task = saveWriteQueue
+    .catch(() => undefined)
+    .then(() => AsyncStorage.removeItem(STORAGE_KEY));
+  saveWriteQueue = task;
+  return task;
 }
 
 export async function auditLocalStorageZeroCredentials(): Promise<{
@@ -135,7 +158,7 @@ export async function auditLocalStorageZeroCredentials(): Promise<{
   }
   return {
     hasStoredData: true,
-    byteSize: raw.length,
+    byteSize: utf8ByteLength(raw),
     credentialKeysFound: found,
   };
 }

@@ -17,17 +17,17 @@ export const REMOTE_CAMPUS_CALENDAR_URL =
 let cachedTermStartDates: Record<string, string> = {};
 
 export function getRemoteTermStartDateOverride(xnm: string, xqm: string): string | null {
-  const key = `${String(xnm).trim()}-${String(xqm).trim()}`;
-  const val = cachedTermStartDates[key];
+  const year = String(xnm).trim();
+  const rawSem = String(xqm).trim();
+  const normSem = rawSem === '1' ? '3' : rawSem === '2' ? '12' : rawSem;
+  const val = cachedTermStartDates[`${year}-${normSem}`] ?? cachedTermStartDates[`${year}-${rawSem}`];
   return val && /^\d{4}-\d{2}-\d{2}$/.test(val) ? val : null;
 }
 
 function applyRemoteCalendarConfig(cfg: RemoteCampusCalendarConfig): void {
   cachedTermStartDates = { ...cfg.termStartDates };
   setDynamicTermStartDates(cfg.termStartDates);
-  if (cfg.overrides.length > 0) {
-    setDynamicCalendarPresets(cfg.overrides);
-  }
+  setDynamicCalendarPresets(cfg.overrides);
 }
 
 export async function hydrateCachedRemoteCalendar(): Promise<RemoteCampusCalendarConfig | null> {
@@ -52,6 +52,7 @@ export async function refreshRemoteCampusCalendar(
     ...buildCampusMirrorDownloadUrls(REMOTE_CAMPUS_CALENDAR_URL),
   ];
 
+  let validated: RemoteCampusCalendarConfig | null = null;
   for (const url of candidates) {
     if (signal?.aborted) return null;
     const ac = new AbortController();
@@ -67,11 +68,10 @@ export async function refreshRemoteCampusCalendar(
       });
       if (!resp.ok) continue;
       const json = await resp.json();
-      const validated = validateRemoteCalendarPayload(json);
-      if (!validated) continue;
-      applyRemoteCalendarConfig(validated);
-      await AsyncStorage.setItem(REMOTE_CALENDAR_CACHE_KEY, JSON.stringify(validated));
-      return validated;
+      const parsed = validateRemoteCalendarPayload(json);
+      if (!parsed) continue;
+      validated = parsed;
+      break;
     } catch {
       // Try next mirror
     } finally {
@@ -79,5 +79,13 @@ export async function refreshRemoteCampusCalendar(
       signal?.removeEventListener('abort', onExtAbort);
     }
   }
-  return null;
+
+  if (!validated) return null;
+  applyRemoteCalendarConfig(validated);
+  try {
+    await AsyncStorage.setItem(REMOTE_CALENDAR_CACHE_KEY, JSON.stringify(validated));
+  } catch {
+    // Non-fatal: remote config is already active in memory; do not retry network mirrors
+  }
+  return validated;
 }

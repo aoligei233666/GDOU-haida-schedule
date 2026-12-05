@@ -13,7 +13,10 @@ import {
   healWfwWrongSsoUrl,
   upgradeGdouHttpToHttps,
 } from '../../constants/gdouEndpoints';
-import { deriveCurrentTermParams } from '../../constants/gdouTimetable';
+import {
+  deriveCurrentTermParams,
+  getDefaultTermStartDateForTerm,
+} from '../../constants/gdouTimetable';
 import {
   CampusCourseSearchQuery,
   CampusCourseSearchResult,
@@ -41,6 +44,7 @@ import {
   parseZfGradeSubScoresResponse,
 } from '../gradeParser';
 import {
+  computeTermWeek,
   getTodayDayOfWeek,
   parseZfPeriodTimesResponse,
   parseZfScheduleResponse,
@@ -194,6 +198,10 @@ export async function fetchJwExamJson(
         if (resp.status === 401 || resp.status === 403 || resp.status === 429 || resp.status === 901) {
           lastError = `HTTP ${resp.status}`;
           break outer;
+        }
+        if (resp.status === 404 || resp.status === 405 || resp.status >= 500) {
+          lastError = `HTTP ${resp.status}`;
+          break;
         }
         if (!resp.ok) {
           lastError = `HTTP ${resp.status}`;
@@ -538,16 +546,28 @@ export async function fetchJwEmptyClassrooms(
     { ...options, timeoutMs: 15_000 }
   );
 
+  const text = (await resp.text()).trim();
+  if (
+    resp.status === 901 ||
+    text.includes('pwdEncryptSalt') ||
+    text.includes('统一身份认证') ||
+    text.includes('reAuthParams')
+  ) {
+    throw new Error(`空教室查询会话未激活 (HTTP ${resp.status})，请重试或切换「官网无痕网页」`);
+  }
+  if (!resp.ok) {
+    throw new Error(`空教室查询接口返回异常 (HTTP ${resp.status})，请稍后重试`);
+  }
+
   let rooms: EmptyClassroomSnapshot['rooms'] = [];
-  if (resp.ok) {
-    const text = (await resp.text()).trim();
-    if (text.startsWith('{') || text.startsWith('[')) {
-      try {
-        rooms = parseZfEmptyClassroomsResponse(JSON.parse(text));
-      } catch {
-        rooms = [];
-      }
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      rooms = parseZfEmptyClassroomsResponse(JSON.parse(text));
+    } catch {
+      throw new Error('空教室查询返回数据格式异常，请稍后重试');
     }
+  } else if (text) {
+    throw new Error(`空教室查询返回了非 JSON 响应 (HTTP ${resp.status})，教务会话可能已失效`);
   }
 
   const campusName = filterOptions?.campuses.find((c) => c.id === effectiveParams.campusId)?.name;
@@ -573,6 +593,9 @@ export async function fetchJwCampusCourses(
   const ua = options.userAgent ?? DEFAULT_DESKTOP_UA;
   const nowIso = new Date().toISOString();
   const body = encodeFormBody(buildCampusCourseSearchParams(query));
+  let hadValidJsonResponse = false;
+  let sawSessionExpiredStatus = 0;
+  let lastError: string | undefined;
 
   for (const endpoint of GDOU_JW_PATHS.campusCourseQueries) {
     try {
@@ -591,10 +614,27 @@ export async function fetchJwCampusCourses(
         },
         { ...options, timeoutMs: 15_000 }
       );
-      if (!resp.ok) continue;
       const text = (await resp.text()).trim();
-      if (!text || (!text.startsWith('{') && !text.startsWith('['))) continue;
+      if (
+        resp.status === 901 ||
+        text.includes('pwdEncryptSalt') ||
+        text.includes('统一身份认证') ||
+        text.includes('reAuthParams')
+      ) {
+        sawSessionExpiredStatus = resp.status || 901;
+        lastError = `HTTP ${sawSessionExpiredStatus}`;
+        break;
+      }
+      if (!resp.ok) {
+        lastError = `HTTP ${resp.status}`;
+        continue;
+      }
+      if (!text || (!text.startsWith('{') && !text.startsWith('['))) {
+        lastError = `非 JSON 响应 (HTTP ${resp.status})`;
+        continue;
+      }
       const parsedJson = JSON.parse(text);
+      hadValidJsonResponse = true;
       const courses = parseZfCampusCourseSearchResponse(parsedJson);
       if (courses.length > 0) {
         return {
@@ -607,7 +647,19 @@ export async function fetchJwCampusCourses(
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') throw err;
+      lastError = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  if (sawSessionExpiredStatus) {
+    throw new Error(
+      `全校课表检索会话未激活 (HTTP ${sawSessionExpiredStatus})，请重试或切换「官网无痕网页」`
+    );
+  }
+  if (!hadValidJsonResponse) {
+    throw new Error(
+      `全校课表检索接口返回异常${lastError ? ` (${lastError})` : ''}，请稍后重试或切换「官网无痕网页」`
+    );
   }
 
   return {
@@ -616,6 +668,60 @@ export async function fetchJwCampusCourses(
     query,
     courses: [],
   };
+}
+
+export function computeClampedTeachingWeek(
+  academicYear: string,
+  semesterCode: string,
+  now: Date = new Date()
+): number {
+  const startDate = getDefaultTermStartDateForTerm(academicYear, semesterCode);
+  if (!startDate) return 1;
+  const week = computeTermWeek(startDate, now);
+  return Math.max(1, Math.min(20, week));
+}
+
+async function recoverJwSessionViaCas(
+  session: PreparedAuthSession,
+  options: AuthRequestOptions = {}
+): Promise<void> {
+  const retryCasBase = session.isWebVpn
+    ? session.authOrigin === GDOU_AUTH_WFW_BASE
+      ? GDOU_AUTH_WFW_BASE
+      : GDOU_WFW_ORIGIN
+    : session.authOrigin;
+  const retryResp = await fetchWithTimeout(
+    `${retryCasBase}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(GDOU_JW_SSO_SERVICE)}`,
+    {
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': options.userAgent ?? DEFAULT_DESKTOP_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    },
+    options
+  );
+  if (retryResp.status >= 300 && retryResp.status < 400) {
+    const retryLoc = (retryResp.headers.get('location') || '').trim();
+    if (retryLoc) {
+      const up = upgradeGdouHttpToHttps(retryLoc) ?? retryLoc;
+      const wrapped = session.isWebVpn ? healWfwWrongSsoUrl(up, true) ?? up : up;
+      await fetchWithTimeout(
+        wrapped,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            'User-Agent': options.userAgent ?? DEFAULT_DESKTOP_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          },
+        },
+        options
+      );
+    }
+  }
 }
 
 export function guessCurrentSectionBlock(): number[] {
@@ -657,17 +763,37 @@ export async function pullAllJwData(
   );
   log(`5. 已锁定目标学期：${termLabel} (xnm=${xnm}, xqm=${xqm})`);
 
-  // Auxiliary Job A: On-demand ephemeral Empty Classroom Query
+  // Auxiliary Job A: On-demand ephemeral Empty Classroom Query (with 1-shot HTTP 901 CAS->JWXT recovery)
   if (job?.kind === 'empty_classroom') {
-    const queryParams: EmptyClassroomQueryParams = {
-      ...job.params,
-      xnm: job.params.xnm || xnm,
-      xqm: job.params.xqm || xqm,
+    const runEmptyClassroom = async () => {
+      const queryParams: EmptyClassroomQueryParams = {
+        ...job.params,
+        xnm: job.params.xnm || xnm,
+        xqm: job.params.xqm || xqm,
+      };
+      return fetchJwEmptyClassrooms(session.jwBaseUrl, prefix, queryParams, options);
     };
     log(
-      `6. 正在查询第 ${queryParams.week} 周 · 周${queryParams.dayOfWeek} · 第 ${queryParams.sections.join(',')} 节空教室...`
+      `6. 正在查询第 ${job.params.week} 周 · 周${job.params.dayOfWeek} · 第 ${job.params.sections.join(',')} 节空教室...`
     );
-    const snapshot = await fetchJwEmptyClassrooms(session.jwBaseUrl, prefix, queryParams, options);
+    let snapshot: EmptyClassroomSnapshot;
+    try {
+      snapshot = await runEmptyClassroom();
+    } catch (firstErr) {
+      if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
+      const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (errMsg.includes('901') || errMsg.includes('会话未激活') || errMsg.includes('会话可能已失效')) {
+        await recoverJwSessionViaCas(session, options);
+        const redetected = await detectJwPrefixAndTerm(session.jwBaseUrl, termOverride, options);
+        prefix = redetected.prefix;
+        xnm = redetected.xnm;
+        xqm = redetected.xqm;
+        termLabel = redetected.termLabel;
+        snapshot = await runEmptyClassroom();
+      } else {
+        throw firstErr;
+      }
+    }
     log(`7. 空教室查询完成：共找到 ${snapshot.rooms.length} 间可用空闲教室`);
     return {
       prefix,
@@ -682,15 +808,35 @@ export async function pullAllJwData(
     };
   }
 
-  // Auxiliary Job B: On-demand ephemeral Campus-Wide / Teacher / Class Course Search
+  // Auxiliary Job B: On-demand ephemeral Campus-Wide / Teacher / Class Course Search (with 1-shot HTTP 901 recovery)
   if (job?.kind === 'campus_search') {
-    const query: CampusCourseSearchQuery = {
-      ...job.query,
-      xnm: job.query.xnm || xnm,
-      xqm: job.query.xqm || xqm,
+    const runCampusSearch = async () => {
+      const query: CampusCourseSearchQuery = {
+        ...job.query,
+        xnm: job.query.xnm || xnm,
+        xqm: job.query.xqm || xqm,
+      };
+      return fetchJwCampusCourses(session.jwBaseUrl, prefix, query, options);
     };
-    log(`6. 正在检索全校/教师/班级课表（关键词：${query.keyword || query.teacher || query.className || '全部'}）...`);
-    const searchRes = await fetchJwCampusCourses(session.jwBaseUrl, prefix, query, options);
+    log(`6. 正在检索全校/教师/班级课表（关键词：${job.query.keyword || job.query.teacher || job.query.className || '全部'}）...`);
+    let searchRes: CampusCourseSearchResult;
+    try {
+      searchRes = await runCampusSearch();
+    } catch (firstErr) {
+      if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
+      const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (errMsg.includes('901') || errMsg.includes('会话未激活')) {
+        await recoverJwSessionViaCas(session, options);
+        const redetected = await detectJwPrefixAndTerm(session.jwBaseUrl, termOverride, options);
+        prefix = redetected.prefix;
+        xnm = redetected.xnm;
+        xqm = redetected.xqm;
+        termLabel = redetected.termLabel;
+        searchRes = await runCampusSearch();
+      } else {
+        throw firstErr;
+      }
+    }
     log(`7. 全校课表检索完成：命中 ${searchRes.courses.length} 条开课记录`);
     return {
       prefix,
@@ -711,43 +857,7 @@ export async function pullAllJwData(
   } catch (firstErr) {
     if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
     // Automatic 1-shot CAS->JWXT ticket recovery if JWXT returned HTTP 901 before cookie settled
-    const retryCasBase = session.isWebVpn
-      ? session.authOrigin === GDOU_AUTH_WFW_BASE
-        ? GDOU_AUTH_WFW_BASE
-        : GDOU_WFW_ORIGIN
-      : session.authOrigin;
-    const retryResp = await fetchWithTimeout(
-      `${retryCasBase}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(GDOU_JW_SSO_SERVICE)}`,
-      {
-        method: 'GET',
-        credentials: 'include',
-        redirect: 'manual',
-        headers: {
-          'User-Agent': options.userAgent ?? DEFAULT_DESKTOP_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        },
-      },
-      options
-    );
-    if (retryResp.status >= 300 && retryResp.status < 400) {
-      const retryLoc = (retryResp.headers.get('location') || '').trim();
-      if (retryLoc) {
-        const up = upgradeGdouHttpToHttps(retryLoc) ?? retryLoc;
-        const wrapped = session.isWebVpn ? healWfwWrongSsoUrl(up, true) ?? up : up;
-        await fetchWithTimeout(
-          wrapped,
-          {
-            method: 'GET',
-            credentials: 'include',
-            headers: {
-              'User-Agent': options.userAgent ?? DEFAULT_DESKTOP_UA,
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            },
-          },
-          options
-        );
-      }
-    }
+    await recoverJwSessionViaCas(session, options);
     const redetected = await detectJwPrefixAndTerm(session.jwBaseUrl, termOverride, options);
     prefix = redetected.prefix;
     xnm = redetected.xnm;
@@ -826,7 +936,7 @@ export async function pullAllJwData(
         campusId: parsedSchedule.campusId || '',
         buildingId: '',
         roomTypeId: '',
-        week: 1,
+        week: computeClampedTeachingWeek(xnm, xqm),
         dayOfWeek: getTodayDayOfWeek(),
         sections: guessCurrentSectionBlock(),
       },

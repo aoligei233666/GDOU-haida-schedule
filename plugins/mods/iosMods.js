@@ -16,19 +16,31 @@ function readIosNative(relPath) {
   return fs.readFileSync(path.join(NATIVE_IOS_DIR, relPath), 'utf8');
 }
 
+function isAppleOfficialStoreBuild() {
+  const dist = (process.env.EXPO_PUBLIC_APP_DISTRIBUTION || 'sideload').toLowerCase();
+  return dist === 'testflight' || dist === 'appstore';
+}
+
 function withGdouIosInfoPlist(config) {
   return withInfoPlist(config, (mod) => {
     const bundleId = config.ios?.bundleIdentifier || 'cn.edu.gdou.schedule';
-    mod.modResults.CFBundleShortVersionString = config.version || '2.0.0';
-    mod.modResults.CFBundleVersion = String(config.ios?.buildNumber || '13');
+    if (!config.version || !config.ios?.buildNumber) {
+      throw new Error('app.json must define expo.version and expo.ios.buildNumber');
+    }
+    mod.modResults.CFBundleShortVersionString = config.version;
+    mod.modResults.CFBundleVersion = String(config.ios.buildNumber);
     mod.modResults.NSSupportsLiveActivities = true;
     if (!mod.modResults.NSAlarmKitUsageDescription) {
       mod.modResults.NSAlarmKitUsageDescription =
         '用于在 iOS 系统中直接写入海大课表每日早起、课前及考前系统级闹钟（支持锁屏全屏响铃与穿透静音/专注模式）';
     }
+    const isReleaseOrStore =
+      process.env.NODE_ENV === 'production' ||
+      process.env.CI === 'true' ||
+      isAppleOfficialStoreBuild();
     mod.modResults.NSAppTransportSecurity = {
       NSAllowsArbitraryLoads: false,
-      NSAllowsLocalNetworking: true,
+      NSAllowsLocalNetworking: !isReleaseOrStore,
     };
 
     const bgModes = Array.isArray(mod.modResults.UIBackgroundModes)
@@ -89,8 +101,11 @@ function withGdouIosAppDelegate(config) {
       }
     }
 
-    const dist = (process.env.EXPO_PUBLIC_APP_DISTRIBUTION || 'sideload').toLowerCase();
-    const isAppleOfficialStore = dist === 'testflight' || dist === 'appstore';
+    if (!contents.includes('GdouEphemeralNetworking.install()')) {
+      throw new Error('[withGdouIosAppDelegate] Failed to inject GdouEphemeralNetworking.install() into AppDelegate.swift');
+    }
+
+    const isAppleOfficialStore = isAppleOfficialStoreBuild();
     if (!isAppleOfficialStore) {
       if (
         contents.includes('reactNativeFactory = factory') &&
@@ -111,6 +126,9 @@ function withGdouIosAppDelegate(config) {
           'return GdouOtaBundle.resolveBundleURL() ?? Bundle.main.url(forResource: "main", withExtension: "jsbundle")'
         );
       }
+      if (!contents.includes('GdouOtaBundle.resolveBundleURL()')) {
+        throw new Error('[withGdouIosAppDelegate] Failed to inject GdouOtaBundle.resolveBundleURL() into AppDelegate.swift');
+      }
     }
 
     mod.modResults.contents = contents;
@@ -127,8 +145,11 @@ function withGdouIosNativeFiles(config) {
       const appDir = path.join(iosRoot, projectName);
       const bundleId = config.ios?.bundleIdentifier || 'cn.edu.gdou.schedule';
       const appGroupId = `group.${bundleId}`;
-      const version = config.version || '2.0.0';
-      const buildNumber = String(config.ios?.buildNumber || '13');
+      if (!config.version || !config.ios?.buildNumber) {
+        throw new Error('app.json must define expo.version and expo.ios.buildNumber');
+      }
+      const version = config.version;
+      const buildNumber = String(config.ios.buildNumber);
 
       // 1. Write main app target native Swift files (zero-retention networking, ActivityAttributes, Siri/Shortcuts AppIntents)
       fs.writeFileSync(
@@ -179,17 +200,20 @@ function withGdouIosNativeFiles(config) {
         'utf8'
       );
 
-      // 3. Ensure Bridging-Header imports <React/RCTHTTPRequestHandler.h>
+      // 3. Ensure Bridging-Header imports <React/RCTHTTPRequestHandler.h> and <React/RCTReloadCommand.h>
       const bridgingHeaderPath = path.join(appDir, `${projectName}-Bridging-Header.h`);
-      const importSnippet = `#if __has_include(<React/RCTHTTPRequestHandler.h>)\n#import <React/RCTHTTPRequestHandler.h>\n#endif\n`;
-      if (fs.existsSync(bridgingHeaderPath)) {
-        const existing = fs.readFileSync(bridgingHeaderPath, 'utf8');
-        if (!existing.includes('RCTHTTPRequestHandler.h')) {
-          fs.writeFileSync(bridgingHeaderPath, `${existing.trimEnd()}\n${importSnippet}`, 'utf8');
-        }
-      } else {
-        fs.writeFileSync(bridgingHeaderPath, importSnippet, 'utf8');
+      const httpImport = `#if __has_include(<React/RCTHTTPRequestHandler.h>)\n#import <React/RCTHTTPRequestHandler.h>\n#endif\n`;
+      const reloadImport = `#if __has_include(<React/RCTReloadCommand.h>)\n#import <React/RCTReloadCommand.h>\n#endif\n`;
+      let headerContent = fs.existsSync(bridgingHeaderPath)
+        ? fs.readFileSync(bridgingHeaderPath, 'utf8')
+        : '';
+      if (!headerContent.includes('RCTHTTPRequestHandler.h')) {
+        headerContent = `${headerContent.trimEnd()}\n${httpImport}`.trimStart();
       }
+      if (!headerContent.includes('RCTReloadCommand.h')) {
+        headerContent = `${headerContent.trimEnd()}\n${reloadImport}`.trimStart();
+      }
+      fs.writeFileSync(bridgingHeaderPath, headerContent, 'utf8');
 
       return mod;
     },
@@ -203,8 +227,12 @@ function withGdouIosXcodeSource(config) {
     const bundleId = config.ios?.bundleIdentifier || 'cn.edu.gdou.schedule';
     const widgetTargetName = 'GdouScheduleWidgetExtension';
     const widgetBundleId = `${bundleId}.widget`;
-    const version = config.version || '2.0.0';
-    const buildNumber = String(config.ios?.buildNumber || '13');
+    if (!config.version || !config.ios?.buildNumber) {
+      throw new Error('app.json must define expo.version and expo.ios.buildNumber');
+    }
+    const version = config.version;
+    const buildNumber = String(config.ios.buildNumber);
+    const isAppleOfficialStore = isAppleOfficialStoreBuild();
 
     const hasFileEnding = (suffix) => {
       const existingFiles = pbxProject.pbxFileReferenceSection();
@@ -317,10 +345,10 @@ function withGdouIosXcodeSource(config) {
           cfg.buildSettings.PRODUCT_BUNDLE_PACKAGE_TYPE = '"XPC!"';
           cfg.buildSettings.INFOPLIST_FILE = `"${widgetTargetName}/Info.plist"`;
           cfg.buildSettings.CODE_SIGN_ENTITLEMENTS = `"${widgetTargetName}/GdouScheduleWidgetExtension.entitlements"`;
-          cfg.buildSettings.SWIFT_VERSION = '5.0';
+          cfg.buildSettings.SWIFT_VERSION = '5.9';
           cfg.buildSettings.SWIFT_DEFAULT_ACTOR_ISOLATION = 'nonisolated';
           cfg.buildSettings.SWIFT_EMIT_LOC_STRINGS = 'YES';
-          cfg.buildSettings.IPHONEOS_DEPLOYMENT_TARGET = '16.2';
+          cfg.buildSettings.IPHONEOS_DEPLOYMENT_TARGET = '16.4';
           cfg.buildSettings.TARGETED_DEVICE_FAMILY = '"1,2"';
           cfg.buildSettings.SUPPORTS_MACCATALYST = 'NO';
           cfg.buildSettings.SKIP_INSTALL = 'YES';
@@ -338,6 +366,40 @@ function withGdouIosXcodeSource(config) {
             cfg.buildSettings.SWIFT_COMPILATION_MODE = 'wholemodule';
           } else {
             cfg.buildSettings.SWIFT_OPTIMIZATION_LEVEL = '"-Onone"';
+          }
+        }
+      }
+    }
+
+    // 3. For official TestFlight / App Store builds, define GDOU_APPLE_OFFICIAL_STORE compile flag
+    if (isAppleOfficialStore) {
+      const xcConfigLists = pbxProject.pbxXCConfigurationList();
+      const buildConfigs = pbxProject.pbxXCBuildConfigurationSection();
+      const allTargets = pbxProject.pbxNativeTargetSection();
+      for (const target of Object.values(allTargets)) {
+        if (!target || typeof target !== 'object' || typeof target.name !== 'string') continue;
+        const cleanName = target.name.replace(/"/g, '');
+        if (cleanName === widgetTargetName) continue;
+        const cfgList = xcConfigLists[target.buildConfigurationList];
+        if (!cfgList || !Array.isArray(cfgList.buildConfigurations)) continue;
+        for (const cfgRef of cfgList.buildConfigurations) {
+          const cfg = buildConfigs[cfgRef.value];
+          if (!cfg || !cfg.buildSettings) continue;
+          const prev = cfg.buildSettings.SWIFT_ACTIVE_COMPILATION_CONDITIONS;
+          if (Array.isArray(prev)) {
+            if (!prev.includes('GDOU_APPLE_OFFICIAL_STORE')) {
+              cfg.buildSettings.SWIFT_ACTIVE_COMPILATION_CONDITIONS = [
+                ...prev,
+                'GDOU_APPLE_OFFICIAL_STORE',
+              ];
+            }
+          } else if (typeof prev === 'string' && prev.trim()) {
+            const stripped = prev.replace(/^"|"$/g, '');
+            if (!stripped.includes('GDOU_APPLE_OFFICIAL_STORE')) {
+              cfg.buildSettings.SWIFT_ACTIVE_COMPILATION_CONDITIONS = `"${stripped} GDOU_APPLE_OFFICIAL_STORE"`;
+            }
+          } else {
+            cfg.buildSettings.SWIFT_ACTIVE_COMPILATION_CONDITIONS = '"$(inherited) GDOU_APPLE_OFFICIAL_STORE"';
           }
         }
       }

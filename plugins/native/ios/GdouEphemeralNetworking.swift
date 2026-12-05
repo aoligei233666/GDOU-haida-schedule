@@ -141,6 +141,8 @@ enum GdouIosAlarmBridge {
     var alarmIds: [String] = []
     var scheduledItems: [[String: String]] = []
     var firstError: String? = nil
+    var skippedExpired = 0
+    var failedCount = 0
 
     for item in rawAlarms {
       let hour = (item["hour"] as? NSNumber)?.intValue ?? -1
@@ -153,23 +155,19 @@ enum GdouIosAlarmBridge {
       let mode = ((item["mode"] as? String) ?? "relative").lowercased()
       let alarmUUID = (item["id"] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
 
-      // Idempotent replacement if the same UUID already exists
-      try? manager.cancel(id: alarmUUID)
-
       let schedule: Alarm.Schedule
-      if mode == "fixed",
-         let triggerEpochMs = (item["triggerEpochMs"] as? NSNumber)?.doubleValue,
-         triggerEpochMs > 0 {
-        let targetDate = Date(timeIntervalSince1970: triggerEpochMs / 1000.0)
-        if targetDate.timeIntervalSinceNow > 2.0 {
-          schedule = Alarm.Schedule.fixed(targetDate)
-        } else {
-          let time = Alarm.Schedule.Relative.Time(hour: hour, minute: minute)
-          let rawDays = (item["days"] as? [NSNumber])?.map { $0.intValue } ?? []
-          let weekdays = rawDays.compactMap(mapCalendarDayToLocaleWeekday)
-          let repeats: Alarm.Schedule.Relative.Recurrence = weekdays.isEmpty ? .never : .weekly(weekdays)
-          schedule = Alarm.Schedule.relative(Alarm.Schedule.Relative(time: time, repeats: repeats))
+      if mode == "fixed" {
+        guard let triggerEpochMs = (item["triggerEpochMs"] as? NSNumber)?.doubleValue,
+              triggerEpochMs > 0 else {
+          skippedExpired += 1
+          continue
         }
+        let targetDate = Date(timeIntervalSince1970: triggerEpochMs / 1000.0)
+        guard targetDate.timeIntervalSinceNow > 2.0 else {
+          skippedExpired += 1
+          continue
+        }
+        schedule = Alarm.Schedule.fixed(targetDate)
       } else {
         let time = Alarm.Schedule.Relative.Time(hour: hour, minute: minute)
         let rawDays = (item["days"] as? [NSNumber])?.map { $0.intValue } ?? []
@@ -177,6 +175,9 @@ enum GdouIosAlarmBridge {
         let repeats: Alarm.Schedule.Relative.Recurrence = weekdays.isEmpty ? .never : .weekly(weekdays)
         schedule = Alarm.Schedule.relative(Alarm.Schedule.Relative(time: time, repeats: repeats))
       }
+
+      // Idempotent replacement if the same UUID already exists
+      try? manager.cancel(id: alarmUUID)
 
       let titleResource = LocalizedStringResource(stringLiteral: message)
       let alertPresentation: AlarmPresentation.Alert
@@ -215,10 +216,20 @@ enum GdouIosAlarmBridge {
           "dedupeKey": dedupeKey,
         ])
       } catch {
+        failedCount += 1
         if firstError == nil {
           firstError = error.localizedDescription
         }
       }
+    }
+
+    let resolvedError: String
+    if let firstError {
+      resolvedError = firstError
+    } else if alarmIds.isEmpty && skippedExpired > 0 {
+      resolvedError = "所有一次性闹钟时间均已过期，未写入系统闹钟"
+    } else {
+      resolvedError = ""
     }
 
     return encodeJSON([
@@ -228,9 +239,11 @@ enum GdouIosAlarmBridge {
       "supported": true,
       "authStatus": "authorized",
       "count": alarmIds.count,
+      "skippedExpired": skippedExpired,
+      "failedCount": failedCount,
       "alarmIds": alarmIds,
       "scheduled": scheduledItems,
-      "error": firstError ?? "",
+      "error": resolvedError,
     ])
   }
   #endif
@@ -333,20 +346,28 @@ enum GdouIosAlarmBridge {
       ])
     }
 
-    #if canImport(AlarmKit)
-    if #available(iOS 26.0, *) {
-      return await scheduleAlarmKitBatch(bodyData: bodyData)
+    if normalized == "/set-system-alarms" {
+      #if canImport(AlarmKit)
+      if #available(iOS 26.0, *) {
+        return await scheduleAlarmKitBatch(bodyData: bodyData)
+      }
+      #endif
+
+      return encodeJSON([
+        "ok": false,
+        "platform": "ios",
+        "engine": "notification",
+        "supported": false,
+        "authStatus": "unsupported",
+        "count": 0,
+        "error": "当前 iOS 版本低于 iOS 26，不支持 AlarmKit 系统闹钟",
+      ])
     }
-    #endif
 
     return encodeJSON([
       "ok": false,
       "platform": "ios",
-      "engine": "notification",
-      "supported": false,
-      "authStatus": "unsupported",
-      "count": 0,
-      "error": "当前 iOS 版本低于 iOS 26，不支持 AlarmKit 系统闹钟",
+      "error": "Unknown alarm bridge path: \(path)",
     ])
   }
 }
@@ -366,7 +387,10 @@ enum GdouOtaBundle {
     registeredFactory = factory
   }
 
-  static func resolveBundleURL() -> URL? {
+  private static func validateAndResolveBundle(incrementBootAttempt: Bool) -> URL? {
+    #if GDOU_APPLE_OFFICIAL_STORE
+    return nil
+    #else
     let fm = FileManager.default
     guard let docsDir = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
       return nil
@@ -413,31 +437,50 @@ enum GdouOtaBundle {
     let attempts = (json["bootAttempts"] as? Int) ?? 0
     if !confirmed {
       if attempts >= maxUnconfirmedBoots {
-        NSLog("[GdouOta] Unconfirmed boot limit reached (%d), rolling back to built-in bundle", attempts)
-        try? fm.removeItem(at: otaDir)
+        if incrementBootAttempt {
+          NSLog("[GdouOta] Unconfirmed boot limit reached (%d), rolling back to built-in bundle", attempts)
+          try? fm.removeItem(at: otaDir)
+        }
         return nil
       }
-      json["bootAttempts"] = attempts + 1
-      if let updated = try? JSONSerialization.data(withJSONObject: json) {
-        try? updated.write(to: stateURL, options: .atomic)
+      if incrementBootAttempt {
+        json["bootAttempts"] = attempts + 1
+        if let updated = try? JSONSerialization.data(withJSONObject: json) {
+          try? updated.write(to: stateURL, options: .atomic)
+        }
       }
     }
 
-    // Link built-in assets directory inside otaDir so Ionicons & bundled images resolve natively
-    let otaAssetsURL = otaDir.appendingPathComponent("assets", isDirectory: true)
-    if !fm.fileExists(atPath: otaAssetsURL.path),
-       let mainAssetsURL = Bundle.main.resourceURL?.appendingPathComponent("assets", isDirectory: true),
-       fm.fileExists(atPath: mainAssetsURL.path) {
-      try? fm.createSymbolicLink(at: otaAssetsURL, withDestinationURL: mainAssetsURL)
+    if incrementBootAttempt {
+      // Unconditionally refresh assets symlink so iOS container UUID relocation never leaves a dangling link
+      let otaAssetsURL = otaDir.appendingPathComponent("assets", isDirectory: true)
+      if let mainAssetsURL = Bundle.main.resourceURL?.appendingPathComponent("assets", isDirectory: true),
+         fm.fileExists(atPath: mainAssetsURL.path) {
+        try? fm.removeItem(at: otaAssetsURL)
+        try? fm.createSymbolicLink(at: otaAssetsURL, withDestinationURL: mainAssetsURL)
+      }
+      NSLog("[GdouOta] Loading GitHub OTA JS bundle v%@ from %@", (json["otaVersion"] as? String) ?? "?", bundleURL.lastPathComponent)
     }
-
-    NSLog("[GdouOta] Loading GitHub OTA JS bundle v%@ from %@", (json["otaVersion"] as? String) ?? "?", bundleURL.lastPathComponent)
     return bundleURL
+    #endif
+  }
+
+  static func peekBundleURL() -> URL? {
+    return validateAndResolveBundle(incrementBootAttempt: false)
+  }
+
+  static func resolveBundleURL() -> URL? {
+    return validateAndResolveBundle(incrementBootAttempt: true)
   }
 
   static func statusJSON() -> Data {
     let currentNativeVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
     let currentNativeBuild = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
+    #if GDOU_APPLE_OFFICIAL_STORE
+    let otaSupported = false
+    let activeOtaVersion = ""
+    #else
+    let otaSupported = true
     var activeOtaVersion = ""
     let fm = FileManager.default
     if let docsDir = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
@@ -445,15 +488,23 @@ enum GdouOtaBundle {
       if let rawData = try? Data(contentsOf: stateURL),
          let json = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
          let ver = json["otaVersion"] as? String {
-        activeOtaVersion = ver
+        let baseVer = (json["baseNativeVersion"] as? String) ?? ""
+        let baseBuild = (json["baseNativeBuild"] as? String) ?? ""
+        let matchesBase =
+          (baseVer.isEmpty || baseVer == currentNativeVersion) &&
+          (baseBuild.isEmpty || baseBuild == currentNativeBuild)
+        if matchesBase {
+          activeOtaVersion = ver
+        }
       }
     }
+    #endif
     let obj: [String: Any] = [
       "ok": true,
       "platform": "ios",
       "nativeVersion": currentNativeVersion,
       "nativeBuild": currentNativeBuild,
-      "otaSupported": true,
+      "otaSupported": otaSupported,
       "activeOtaVersion": activeOtaVersion,
     ]
     return (try? JSONSerialization.data(withJSONObject: obj, options: [])) ?? Data("{\"ok\":true}".utf8)
@@ -461,34 +512,25 @@ enum GdouOtaBundle {
 
   @MainActor
   static func reloadIntoActiveBundle() {
-    let targetURL = resolveBundleURL() ?? Bundle.main.url(forResource: "main", withExtension: "jsbundle")
-    guard let bundleURL = targetURL, let factory = registeredFactory else {
+    #if GDOU_APPLE_OFFICIAL_STORE
+    return
+    #else
+    let targetURL = peekBundleURL() ?? Bundle.main.url(forResource: "main", withExtension: "jsbundle")
+    guard let bundleURL = targetURL else {
       return
     }
-    let newRootView = factory.recreateRootView(
-      withBundleURL: bundleURL,
-      moduleName: "main",
-      initialProps: nil,
-      launchOptions: nil
-    )
-    for scene in UIApplication.shared.connectedScenes {
-      if let ws = scene as? UIWindowScene {
-        for win in ws.windows where win.rootViewController != nil {
-          if win.rootViewController?.presentedViewController != nil {
-            win.rootViewController?.dismiss(animated: false)
-          }
-          UIView.transition(
-            with: win,
-            duration: 0.22,
-            options: [.transitionCrossDissolve],
-            animations: {
-              win.rootViewController?.view = newRootView
-            },
-            completion: nil
-          )
-        }
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    if let windows = activeScene?.windows {
+      for win in windows where win.rootViewController?.presentedViewController != nil {
+        win.rootViewController?.dismiss(animated: false)
       }
     }
+    // Use React Native's native RCTReloadCommand pipeline so RCTHost tears down the previous
+    // Bridgeless/Hermes instance cleanly and boots the new bundle URL without dual runtimes.
+    RCTReloadCommandSetBundleURL(bundleURL)
+    RCTTriggerReloadCommandListeners("GdouOTA")
+    #endif
   }
 }
 
@@ -526,7 +568,10 @@ final class GdouIosStoreSheetCoordinator: NSObject, SKStoreProductViewController
     guard let numericId = Int(cleaned), numericId > 0 else {
       return Data("{\"ok\":false,\"error\":\"Invalid App Store ID\"}".utf8)
     }
-    guard let rootVc = topViewController() else {
+    guard activeCoordinator == nil else {
+      return Data("{\"ok\":false,\"error\":\"App Store sheet is already presenting\"}".utf8)
+    }
+    guard topViewController() != nil else {
       return Data("{\"ok\":false,\"error\":\"No active root view controller\"}".utf8)
     }
     let coordinator = GdouIosStoreSheetCoordinator()
@@ -544,17 +589,20 @@ final class GdouIosStoreSheetCoordinator: NSObject, SKStoreProductViewController
         gate.resume(success)
       }
     }
-    guard loaded else {
+    guard loaded, let currentTopVc = topViewController() else {
       activeCoordinator = nil
       return Data("{\"ok\":false,\"error\":\"App Store sheet load failed or timed out\"}".utf8)
     }
-    rootVc.present(storeVc, animated: true)
+    currentTopVc.present(storeVc, animated: true)
     return Data("{\"ok\":true}".utf8)
   }
 
   private static func topViewController() -> UIViewController? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
+    let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    let keyWindow = activeScene?.windows.first(where: \.isKeyWindow)
+      ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+      ?? activeScene?.windows.first
     var top = keyWindow?.rootViewController
     while let presented = top?.presentedViewController {
       top = presented
@@ -615,9 +663,17 @@ final class GdouEphemeralCookieStore: @unchecked Sendable {
       }
     }
     URLCache.shared.removeAllCachedResponses()
-    DispatchQueue.main.async {
-      let dataTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+    let dataTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+    if Thread.isMainThread {
       WKWebsiteDataStore.default().removeData(ofTypes: dataTypes, modifiedSince: Date.distantPast) {}
+    } else {
+      let sem = DispatchSemaphore(value: 0)
+      DispatchQueue.main.async {
+        WKWebsiteDataStore.default().removeData(ofTypes: dataTypes, modifiedSince: Date.distantPast) {
+          sem.signal()
+        }
+      }
+      _ = sem.wait(timeout: .now() + 1.5)
     }
   }
 
@@ -694,7 +750,20 @@ final class GdouEphemeralCookieStore: @unchecked Sendable {
     lock.unlock()
 
     guard !matched.isEmpty else { return nil }
-    matched.sort { $0.path.count > $1.path.count }
+    matched.sort { lhs, rhs in
+      if lhs.path.count != rhs.path.count {
+        return lhs.path.count > rhs.path.count
+      }
+      let lhsHostOnly = !lhs.domain.hasPrefix(".")
+      let rhsHostOnly = !rhs.domain.hasPrefix(".")
+      if lhsHostOnly != rhsHostOnly {
+        return lhsHostOnly
+      }
+      if lhs.domain.count != rhs.domain.count {
+        return lhs.domain.count > rhs.domain.count
+      }
+      return lhs.domain.lowercased() < rhs.domain.lowercased()
+    }
     var seenNames = Set<String>()
     var deduped: [HTTPCookie] = []
     for cookie in matched {
@@ -755,16 +824,31 @@ final class GdouEphemeralCookieStore: @unchecked Sendable {
 ///   wfw `/authserver/` path normalization, and relative `wfw/jw` redirect fixes.
 final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unchecked Sendable {
   private static let handledKey = "GdouEphemeralURLProtocolHandled"
+  private static let clearAfterKey = "GdouEphemeralURLProtocolClearAfter"
   private static let resetHeader = "X-Gdou-Reset-Cookies-Before"
   private static let clearHeader = "X-Gdou-Clear-Cookies-After"
   private static let directProbeHeader = "X-Gdou-Direct-Probe"
 
+  private let stateLock = NSLock()
   private var innerSession: URLSession?
   private var innerTask: URLSessionDataTask?
   private var alarmTask: Task<Void, Never>?
   private var clearAfter = false
   private var didRedirect = false
+  private var isStopped = false
   private var shouldFollowRedirects = true
+
+  private static func buildUrl(_ raw: String) -> URL? {
+    if let direct = URL(string: raw) {
+      return direct
+    }
+    var allowed = CharacterSet.urlQueryAllowed
+    allowed.insert(charactersIn: "#/%:?&=+@[];!$'()*,")
+    if let encoded = raw.addingPercentEncoding(withAllowedCharacters: allowed) {
+      return URL(string: encoded)
+    }
+    return nil
+  }
 
   private static func isOfficialGdouHost(_ host: String) -> Bool {
     let lower = host.lowercased()
@@ -888,7 +972,7 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
     return nil
   }
 
-  private static func readBodyStream(_ stream: InputStream, maxBytes: Int) -> Data {
+  private static func readBodyStream(_ stream: InputStream, maxBytes: Int) -> (data: Data, truncated: Bool) {
     stream.open()
     defer { stream.close() }
     var data = Data()
@@ -900,7 +984,31 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
       if readCount <= 0 { break }
       data.append(buffer, count: readCount)
     }
-    return data
+    var truncated = false
+    if data.count >= maxBytes {
+      var probe: UInt8 = 0
+      if stream.read(&probe, maxLength: 1) > 0 {
+        truncated = true
+      }
+    }
+    return (data, truncated)
+  }
+
+  private func finishInternalResponse(url: URL, data: Data) {
+    stateLock.lock()
+    let stopped = isStopped
+    stateLock.unlock()
+    if stopped { return }
+    if let resp = HTTPURLResponse(
+      url: url,
+      statusCode: 200,
+      httpVersion: "HTTP/1.1",
+      headerFields: ["Content-Type": "application/json"]
+    ) {
+      client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: data)
+      client?.urlProtocolDidFinishLoading(self)
+    }
   }
 
   override class func canInit(with request: URLRequest) -> Bool {
@@ -925,23 +1033,13 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
     if initialUrl.host?.lowercased() == "gdou-ota-internal.local" {
       let lowerPath = initialUrl.path.lowercased()
       if lowerPath == "/status" {
-        let payload = GdouOtaBundle.statusJSON()
-        if let resp = HTTPURLResponse(
-          url: initialUrl,
-          statusCode: 200,
-          httpVersion: "HTTP/1.1",
-          headerFields: ["Content-Type": "application/json"]
-        ) {
-          client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-          client?.urlProtocol(self, didLoad: payload)
-          client?.urlProtocolDidFinishLoading(self)
-        }
+        finishInternalResponse(url: initialUrl, data: GdouOtaBundle.statusJSON())
         return
       }
       if lowerPath == "/open-store" {
         let comps = URLComponents(url: initialUrl, resolvingAgainstBaseURL: false)
         let appId = comps?.queryItems?.first(where: { $0.name == "appId" })?.value ?? ""
-        self.alarmTask = Task { [weak self] in
+        let task = Task { [weak self] in
           let respData: Data
           #if canImport(StoreKit)
           respData = await GdouIosStoreSheetCoordinator.presentStoreProduct(appId: appId)
@@ -949,30 +1047,18 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
           respData = Data("{\"ok\":false,\"error\":\"StoreKit unavailable\"}".utf8)
           #endif
           guard !Task.isCancelled, let self = self else { return }
-          if let resp = HTTPURLResponse(
-            url: initialUrl,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-          ) {
-            self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-            self.client?.urlProtocol(self, didLoad: respData)
-            self.client?.urlProtocolDidFinishLoading(self)
-          }
+          self.finishInternalResponse(url: initialUrl, data: respData)
         }
+        stateLock.lock()
+        let alreadyStopped = isStopped
+        if !alreadyStopped {
+          self.alarmTask = task
+        }
+        stateLock.unlock()
+        if alreadyStopped { task.cancel() }
         return
       }
-      let payload = Data("{\"ok\":true}".utf8)
-      if let resp = HTTPURLResponse(
-        url: initialUrl,
-        statusCode: 200,
-        httpVersion: "HTTP/1.1",
-        headerFields: ["Content-Type": "application/json"]
-      ) {
-        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: payload)
-        client?.urlProtocolDidFinishLoading(self)
-      }
+      finishInternalResponse(url: initialUrl, data: Data("{\"ok\":true}".utf8))
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
         MainActor.assumeIsolated {
           GdouOtaBundle.reloadIntoActiveBundle()
@@ -986,24 +1072,22 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
       if let directBody = request.httpBody {
         reqBodyData = directBody
       } else if let stream = request.httpBodyStream {
-        reqBodyData = Self.readBodyStream(stream, maxBytes: 2 * 1024 * 1024)
+        reqBodyData = Self.readBodyStream(stream, maxBytes: 2 * 1024 * 1024).data
       } else {
         reqBodyData = Data()
       }
-      self.alarmTask = Task { [weak self] in
+      let task = Task { [weak self] in
         let respData = await GdouIosAlarmBridge.handleRequest(path: path, bodyData: reqBodyData)
         guard !Task.isCancelled, let self = self else { return }
-        if let resp = HTTPURLResponse(
-          url: initialUrl,
-          statusCode: 200,
-          httpVersion: "HTTP/1.1",
-          headerFields: ["Content-Type": "application/json"]
-        ) {
-          self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-          self.client?.urlProtocol(self, didLoad: respData)
-          self.client?.urlProtocolDidFinishLoading(self)
-        }
+        self.finishInternalResponse(url: initialUrl, data: respData)
       }
+      stateLock.lock()
+      let alreadyStopped = isStopped
+      if !alreadyStopped {
+        self.alarmTask = task
+      }
+      stateLock.unlock()
+      if alreadyStopped { task.cancel() }
       return
     }
     if initialUrl.host?.lowercased() == "gdou-widget-internal.local" {
@@ -1012,33 +1096,45 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
       if let directBody = request.httpBody {
         reqBodyData = directBody
       } else if let stream = request.httpBodyStream {
-        reqBodyData = Self.readBodyStream(stream, maxBytes: 8 * 1024 * 1024)
+        reqBodyData = Self.readBodyStream(stream, maxBytes: 8 * 1024 * 1024).data
       } else {
         reqBodyData = Data()
       }
-      self.alarmTask = Task { [weak self] in
+      let task = Task { [weak self] in
         let respData = await GdouIosWidgetBridge.handleRequest(path: path, bodyData: reqBodyData)
         guard !Task.isCancelled, let self = self else { return }
-        if let resp = HTTPURLResponse(
-          url: initialUrl,
-          statusCode: 200,
-          httpVersion: "HTTP/1.1",
-          headerFields: ["Content-Type": "application/json"]
-        ) {
-          self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-          self.client?.urlProtocol(self, didLoad: respData)
-          self.client?.urlProtocolDidFinishLoading(self)
-        }
+        self.finishInternalResponse(url: initialUrl, data: respData)
       }
+      stateLock.lock()
+      let alreadyStopped = isStopped
+      if !alreadyStopped {
+        self.alarmTask = task
+      }
+      stateLock.unlock()
+      if alreadyStopped { task.cancel() }
       return
     }
     let mutable = ((request as NSURLRequest).mutableCopy() as? NSMutableURLRequest) ?? NSMutableURLRequest(url: initialUrl)
     URLProtocol.setProperty(true, forKey: Self.handledKey, in: mutable)
 
-    shouldFollowRedirects = (URLProtocol.property(forKey: "shouldFollowRedirects", in: request) as? Bool) ?? true
+    let follow = (URLProtocol.property(forKey: "shouldFollowRedirects", in: request) as? Bool) ?? true
+    let propClearAfter = (URLProtocol.property(forKey: Self.clearAfterKey, in: request) as? Bool) ?? false
     let resetBefore = mutable.value(forHTTPHeaderField: Self.resetHeader) == "1"
-    clearAfter = mutable.value(forHTTPHeaderField: Self.clearHeader) == "1"
+    let clearAfterFlag = propClearAfter || (mutable.value(forHTTPHeaderField: Self.clearHeader) == "1")
     let isDirectProbe = mutable.value(forHTTPHeaderField: Self.directProbeHeader) == "1"
+
+    stateLock.lock()
+    self.shouldFollowRedirects = follow
+    self.clearAfter = clearAfterFlag
+    let alreadyStoppedBeforeStart = self.isStopped
+    stateLock.unlock()
+
+    if alreadyStoppedBeforeStart {
+      if clearAfterFlag {
+        GdouEphemeralCookieStore.shared.clearAll()
+      }
+      return
+    }
 
     if resetBefore {
       GdouEphemeralCookieStore.shared.clearAll()
@@ -1056,11 +1152,18 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
 
     // Materialize httpBodyStream -> httpBody so POST forms keep explicit Content-Length (never chunked)
     if mutable.httpBody == nil, let stream = mutable.httpBodyStream {
-      let bodyData = Self.readBodyStream(stream, maxBytes: 16 * 1024 * 1024)
+      let readResult = Self.readBodyStream(stream, maxBytes: 16 * 1024 * 1024)
+      if readResult.truncated {
+        if clearAfterFlag {
+          GdouEphemeralCookieStore.shared.clearAll()
+        }
+        client?.urlProtocol(self, didFailWithError: URLError(.dataLengthExceedsMaximum))
+        return
+      }
       mutable.httpBodyStream = nil
-      mutable.httpBody = bodyData
+      mutable.httpBody = readResult.data
       if mutable.value(forHTTPHeaderField: "Content-Length") == nil {
-        mutable.setValue(String(bodyData.count), forHTTPHeaderField: "Content-Length")
+        mutable.setValue(String(readResult.data.count), forHTTPHeaderField: "Content-Length")
       }
     }
 
@@ -1100,19 +1203,44 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
     config.timeoutIntervalForResource = 60
 
     let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    self.innerSession = session
     let task = session.dataTask(with: mutable as URLRequest)
-    self.innerTask = task
+    stateLock.lock()
+    let stoppedBeforeResume = isStopped
+    if !stoppedBeforeResume {
+      self.innerSession = session
+      self.innerTask = task
+    }
+    stateLock.unlock()
+
+    if stoppedBeforeResume {
+      session.invalidateAndCancel()
+      if clearAfterFlag {
+        GdouEphemeralCookieStore.shared.clearAll()
+      }
+      return
+    }
     task.resume()
   }
 
   override func stopLoading() {
-    alarmTask?.cancel()
+    stateLock.lock()
+    isStopped = true
+    let pendingAlarmTask = alarmTask
     alarmTask = nil
-    innerTask?.cancel()
+    let pendingTask = innerTask
     innerTask = nil
-    innerSession?.invalidateAndCancel()
+    let pendingSession = innerSession
     innerSession = nil
+    let shouldClear = clearAfter && !didRedirect
+    clearAfter = false
+    stateLock.unlock()
+
+    pendingAlarmTask?.cancel()
+    pendingTask?.cancel()
+    pendingSession?.invalidateAndCancel()
+    if shouldClear {
+      GdouEphemeralCookieStore.shared.clearAll()
+    }
   }
 
   func urlSession(
@@ -1126,7 +1254,13 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
       GdouEphemeralCookieStore.shared.save(from: response, for: respUrl)
     }
 
-    if !shouldFollowRedirects {
+    stateLock.lock()
+    let stopped = isStopped
+    let follow = shouldFollowRedirects
+    let shouldClear = clearAfter
+    stateLock.unlock()
+
+    if stopped || !follow {
       completionHandler(nil)
       return
     }
@@ -1156,7 +1290,8 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
       lowerSource.contains("wfw.gdou.edu.cn/authserver") ||
       lowerSource.contains("wfw.gdou.edu.cn/https://authserver.gdou.edu.cn/authserver")
 
-    if let loc = rawLoc {
+    if let loc = rawLoc?.trimmingCharacters(in: .whitespacesAndNewlines), !loc.isEmpty {
+      let lowerLoc = loc.lowercased()
       let upgradedLocStr = Self.upgradeGdouHttpUrl(from: loc)?.absoluteString ?? loc
       if let healedWfw = Self.healWfwRedirectUrl(
         upgradedLocStr,
@@ -1165,16 +1300,16 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
         isInWfwAuthPath: isInWfwAuthPath
       ) {
         nextMutable.url = healedWfw
-      } else if loc.lowercased().hasPrefix("/authserver"),
+      } else if lowerLoc.hasPrefix("/authserver"),
                 lowerSource.contains("wfw.gdou.edu.cn/https://authserver.gdou.edu.cn"),
-                let rewrittenAuth = URL(string: "https://wfw.gdou.edu.cn" + loc) {
+                let rewrittenAuth = Self.buildUrl("https://wfw.gdou.edu.cn" + loc) {
         nextMutable.url = rewrittenAuth
-      } else if loc.hasPrefix("/"),
-                !loc.hasPrefix("/https://"),
-                !loc.hasPrefix("/http://"),
-                !loc.hasPrefix("/authserver"),
-                sourceUrlStr.contains("wfw.gdou.edu.cn/https://jw.gdou.edu.cn"),
-                let rewritten = URL(string: "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn" + loc) {
+      } else if lowerLoc.hasPrefix("/"),
+                !lowerLoc.hasPrefix("/https://"),
+                !lowerLoc.hasPrefix("/http://"),
+                !lowerLoc.hasPrefix("/authserver"),
+                lowerSource.contains("wfw.gdou.edu.cn/https://jw.gdou.edu.cn"),
+                let rewritten = Self.buildUrl("https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn" + loc) {
         nextMutable.url = rewritten
       } else if let upgraded = Self.upgradeGdouHttpUrl(from: loc) {
         nextMutable.url = upgraded
@@ -1204,18 +1339,30 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
       nextMutable.setValue(nil, forHTTPHeaderField: "Content-Type")
     }
 
-    // Propagate clearAfter flag through redirect chain so final logout hop triggers purge
-    if clearAfter {
+    // Propagate clearAfter via URLProtocol property AND header so RCTHTTPRequestHandler never strips it on redirect
+    if shouldClear {
+      URLProtocol.setProperty(true, forKey: Self.clearAfterKey, in: nextMutable)
       nextMutable.setValue("1", forHTTPHeaderField: Self.clearHeader)
     } else {
+      URLProtocol.removeProperty(forKey: Self.clearAfterKey, in: nextMutable)
       nextMutable.setValue(nil, forHTTPHeaderField: Self.clearHeader)
     }
     nextMutable.setValue(nil, forHTTPHeaderField: Self.resetHeader)
     nextMutable.setValue(nil, forHTTPHeaderField: "Cookie")
     nextMutable.httpShouldHandleCookies = true
 
-    didRedirect = true
-    client?.urlProtocol(self, wasRedirectedTo: nextMutable as URLRequest, redirectResponse: response)
+    stateLock.lock()
+    let stoppedNow = isStopped
+    if !stoppedNow {
+      self.didRedirect = true
+    }
+    stateLock.unlock()
+
+    if !stoppedNow {
+      client?.urlProtocol(self, wasRedirectedTo: nextMutable as URLRequest, redirectResponse: response)
+    } else if shouldClear {
+      GdouEphemeralCookieStore.shared.clearAll()
+    }
     completionHandler(nil)
     task.cancel()
   }
@@ -1226,6 +1373,15 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
     didReceive response: URLResponse,
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
+    stateLock.lock()
+    let stopped = isStopped
+    let didRedirect = self.didRedirect
+    stateLock.unlock()
+
+    if stopped {
+      completionHandler(.cancel)
+      return
+    }
     if didRedirect {
       completionHandler(.cancel)
       return
@@ -1238,6 +1394,14 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
   }
 
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    stateLock.lock()
+    let stopped = isStopped
+    let didRedirect = self.didRedirect
+    stateLock.unlock()
+
+    if stopped {
+      return
+    }
     if didRedirect {
       return
     }
@@ -1245,15 +1409,26 @@ final class GdouEphemeralURLProtocol: URLProtocol, URLSessionDataDelegate, @unch
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    stateLock.lock()
+    let stopped = isStopped
+    let didRedirect = self.didRedirect
+    let shouldClear = clearAfter && !didRedirect
+    clearAfter = false
+    innerTask = nil
+    let sessionToFinish = innerSession
+    innerSession = nil
+    stateLock.unlock()
+
     defer {
-      if clearAfter && !didRedirect {
+      if shouldClear {
         GdouEphemeralCookieStore.shared.clearAll()
       }
-      innerTask = nil
-      innerSession?.finishTasksAndInvalidate()
-      innerSession = nil
+      sessionToFinish?.finishTasksAndInvalidate()
     }
 
+    if stopped {
+      return
+    }
     if didRedirect {
       return
     }
@@ -1272,6 +1447,9 @@ final class GdouIosPhotoPickerCoordinator: NSObject, PHPickerViewControllerDeleg
   private static var activeCoordinator: GdouIosPhotoPickerCoordinator?
 
   static func presentPicker() async -> String? {
+    guard activeCoordinator == nil else {
+      return nil
+    }
     let coordinator = GdouIosPhotoPickerCoordinator()
     return await coordinator.present()
   }
@@ -1296,7 +1474,10 @@ final class GdouIosPhotoPickerCoordinator: NSObject, PHPickerViewControllerDeleg
 
   private static func topViewController() -> UIViewController? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
+    let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    let keyWindow = activeScene?.windows.first(where: \.isKeyWindow)
+      ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+      ?? activeScene?.windows.first
     var top = keyWindow?.rootViewController
     while let presented = top?.presentedViewController {
       top = presented
@@ -1304,19 +1485,50 @@ final class GdouIosPhotoPickerCoordinator: NSObject, PHPickerViewControllerDeleg
     return top
   }
 
+  nonisolated private static func downsampleImage(_ image: UIImage, maxDimension: CGFloat = 2160) -> UIImage {
+    let size = image.size
+    let maxSide = max(size.width, size.height)
+    guard maxSide > maxDimension, maxSide > 0 else {
+      return image
+    }
+    let scale = maxDimension / maxSide
+    let targetSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+    return renderer.image { _ in
+      image.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+  }
+
   nonisolated private static func persistPickedImage(_ object: Any?) -> String? {
-    guard let image = object as? UIImage,
-          let jpegData = image.jpegData(compressionQuality: 0.88),
+    guard let rawImage = object as? UIImage else {
+      return nil
+    }
+    let image = downsampleImage(rawImage, maxDimension: 2160)
+    guard let jpegData = image.jpegData(compressionQuality: 0.86),
           let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
       return nil
     }
+    let fm = FileManager.default
     let dir = docs.appendingPathComponent("gdou-wallpaper", isDirectory: true)
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let target = dir.appendingPathComponent("custom-bg-\(Int(Date().timeIntervalSince1970)).jpg")
-    if (try? jpegData.write(to: target, options: .atomic)) != nil {
-      return target.absoluteString
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let fileName = "custom-bg-\(Int(Date().timeIntervalSince1970 * 1000)).jpg"
+    var target = dir.appendingPathComponent(fileName, isDirectory: false)
+    guard (try? jpegData.write(to: target, options: .atomic)) != nil else {
+      return nil
     }
-    return nil
+    var rv = URLResourceValues()
+    rv.isExcludedFromBackup = true
+    try? target.setResourceValues(rv)
+    // Prune older wallpaper files to avoid unbounded Documents bloat
+    if let existing = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+      for oldFile in existing where oldFile.lastPathComponent != fileName && oldFile.lastPathComponent.hasPrefix("custom-bg-") {
+        try? fm.removeItem(at: oldFile)
+      }
+    }
+    // Return container-UUID-independent relative path resolved against Documents on read
+    return "gdou-wallpaper/\(fileName)"
   }
 
   private func finish(with uri: String?) {
@@ -1353,14 +1565,14 @@ final class GdouIosPhotoPickerCoordinator: NSObject, PHPickerViewControllerDeleg
 enum GdouAppGroupResolver {
   static func readMobileProvisionPlist(at url: URL) -> [String: Any]? {
     guard let data = try? Data(contentsOf: url),
-          let raw = String(data: data, encoding: .isoLatin1),
-          let startRange = raw.range(of: "<?xml"),
-          let endRange = raw.range(of: "</plist>") else {
+          let startToken = "<?xml".data(using: .utf8),
+          let endToken = "</plist>".data(using: .utf8),
+          let startRange = data.range(of: startToken),
+          let endRange = data.range(of: endToken, in: startRange.lowerBound..<data.endIndex) else {
       return nil
     }
-    let plistText = String(raw[startRange.lowerBound..<endRange.upperBound])
-    guard let plistData = plistText.data(using: .utf8),
-          let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
+    let plistData = data.subdata(in: startRange.lowerBound..<endRange.upperBound)
+    guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
       return nil
     }
     return plist
@@ -1406,6 +1618,34 @@ enum GdouSharedKeychainStore {
   private static let probeService = "cn.edu.gdou.schedule.widget.probe.v1"
   private static let probeAccount = "team_prefix_probe"
   private static let sharedGroupSuffix = "cn.edu.gdou.schedule.widgetshared"
+  private static let writeLock = NSLock()
+
+  private final class PrefixCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolved = false
+    private var prefix: String?
+
+    func getOrCompute(_ compute: () -> String?) -> String? {
+      lock.lock()
+      if resolved {
+        let val = prefix
+        lock.unlock()
+        return val
+      }
+      lock.unlock()
+      let computed = compute()
+      lock.lock()
+      if !resolved {
+        prefix = computed
+        resolved = true
+      }
+      let out = prefix
+      lock.unlock()
+      return out
+    }
+  }
+
+  private static let runtimePrefixCache = PrefixCache()
 
   private static func extractTeamPrefix(from group: String) -> String? {
     let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1415,36 +1655,62 @@ enum GdouSharedKeychainStore {
   }
 
   private static func discoverRuntimeTeamPrefix() -> String? {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: probeService,
-      kSecAttrAccount as String: probeAccount,
-      kSecAttrSynchronizable as String: false,
-      kSecReturnAttributes as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    var item: CFTypeRef?
-    var status = SecItemCopyMatching(query as CFDictionary, &item)
-    if status == errSecItemNotFound {
-      let addQuery: [String: Any] = [
+    return runtimePrefixCache.getOrCompute {
+      let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: probeService,
         kSecAttrAccount as String: probeAccount,
-        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         kSecAttrSynchronizable as String: false,
-        kSecValueData as String: Data("1".utf8),
+        kSecReturnAttributes as String: true,
+        kSecMatchLimit as String: kSecMatchLimitOne,
       ]
+      var item: CFTypeRef?
+      var status = SecItemCopyMatching(query as CFDictionary, &item)
+      if status == errSecItemNotFound {
+        let addQuery: [String: Any] = [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: probeService,
+          kSecAttrAccount as String: probeAccount,
+          kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+          kSecAttrSynchronizable as String: false,
+          kSecValueData as String: Data("1".utf8),
+        ]
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus == errSecSuccess || addStatus == errSecDuplicateItem {
+          status = SecItemCopyMatching(query as CFDictionary, &item)
+        }
+      }
+      if status == errSecSuccess,
+         let dict = item as? [String: Any],
+         let accessGroup = dict[kSecAttrAccessGroup as String] as? String {
+        return extractTeamPrefix(from: accessGroup)
+      }
+      return nil
+    }
+  }
+
+  private static func upsertKeychainItem(baseQuery: [String: Any], data: Data) -> Bool {
+    let updateAttrs: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+    ]
+    let updateStatus = SecItemUpdate(baseQuery as CFDictionary, updateAttrs as CFDictionary)
+    if updateStatus == errSecSuccess {
+      return true
+    }
+    if updateStatus == errSecItemNotFound {
+      var addQuery = baseQuery
+      addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+      addQuery[kSecValueData as String] = data
       let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-      if addStatus == errSecSuccess || addStatus == errSecDuplicateItem {
-        status = SecItemCopyMatching(query as CFDictionary, &item)
+      if addStatus == errSecSuccess {
+        return true
+      }
+      if addStatus == errSecDuplicateItem {
+        return SecItemUpdate(baseQuery as CFDictionary, updateAttrs as CFDictionary) == errSecSuccess
       }
     }
-    if status == errSecSuccess,
-       let dict = item as? [String: Any],
-       let accessGroup = dict[kSecAttrAccessGroup as String] as? String {
-      return extractTeamPrefix(from: accessGroup)
-    }
-    return nil
+    return false
   }
 
   static func candidateAccessGroups() -> [String] {
@@ -1504,6 +1770,9 @@ enum GdouSharedKeychainStore {
   }
 
   static func writeSanitizedPayload(_ data: Data) -> (ok: Bool, group: String?) {
+    writeLock.lock()
+    defer { writeLock.unlock() }
+
     let groups = candidateAccessGroups()
     var firstSuccessGroup: String? = nil
 
@@ -1515,12 +1784,7 @@ enum GdouSharedKeychainStore {
         kSecAttrAccessGroup as String: group,
         kSecAttrSynchronizable as String: false,
       ]
-      SecItemDelete(baseQuery as CFDictionary)
-      var addQuery = baseQuery
-      addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-      addQuery[kSecValueData as String] = data
-      let status = SecItemAdd(addQuery as CFDictionary, nil)
-      if status == errSecSuccess, firstSuccessGroup == nil {
+      if upsertKeychainItem(baseQuery: baseQuery, data: data), firstSuccessGroup == nil {
         firstSuccessGroup = group
       }
     }
@@ -1533,11 +1797,7 @@ enum GdouSharedKeychainStore {
         kSecAttrAccount as String: account,
         kSecAttrSynchronizable as String: false,
       ]
-      SecItemDelete(defaultBase as CFDictionary)
-      var addDefault = defaultBase
-      addDefault[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-      addDefault[kSecValueData as String] = data
-      if SecItemAdd(addDefault as CFDictionary, nil) == errSecSuccess {
+      if upsertKeychainItem(baseQuery: defaultBase, data: data) {
         return (true, "default")
       }
       return (false, nil)
@@ -1551,6 +1811,7 @@ enum GdouSharedKeychainStore {
 enum GdouIosWidgetBridge {
   private static let storageKey = "gdou_widget_payload_v1"
   private static let fileName = "gdou_widget_payload_v1.json"
+  static let liveActivityEnabledKey = "gdou_live_activity_enabled_v1"
 
   private static func encodeJSON(_ obj: [String: Any]) -> Data {
     if let data = try? JSONSerialization.data(withJSONObject: obj, options: []) {
@@ -1572,8 +1833,10 @@ enum GdouIosWidgetBridge {
 
       for suite in candidates {
         if let containerUrl = fm.containerURL(forSecurityApplicationGroupIdentifier: suite) {
+          if !appGroupAccessible {
+            activeSuite = suite
+          }
           appGroupAccessible = true
-          activeSuite = suite
           let fileUrl = containerUrl.appendingPathComponent(fileName, isDirectory: false)
           if (try? bodyData.write(to: fileUrl, options: .atomic)) != nil {
             fileWritten = true
@@ -1620,6 +1883,7 @@ enum GdouIosWidgetBridge {
     }
 
     if path.hasSuffix("/live-activity/stop") {
+      UserDefaults.standard.set(false, forKey: liveActivityEnabledKey)
       #if canImport(ActivityKit)
       if #available(iOS 16.2, *) {
         for activity in Activity<GdouScheduleActivityAttributes>.activities {
@@ -1634,11 +1898,19 @@ enum GdouIosWidgetBridge {
     if path.hasSuffix("/live-activity/upsert") {
       #if canImport(ActivityKit)
       if #available(iOS 16.2, *) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-          return encodeJSON(["ok": false, "error": "系统未开启实时活动权限，请在设置中允许海大课表开启实时活动"])
-        }
         guard let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] else {
           return encodeJSON(["ok": false, "error": "Invalid Live Activity JSON"])
+        }
+        let enableFlag = (obj["enableLiveActivity"] as? Bool) ?? true
+        UserDefaults.standard.set(enableFlag, forKey: liveActivityEnabledKey)
+        if !enableFlag {
+          for activity in Activity<GdouScheduleActivityAttributes>.activities {
+            await activity.end(activity.content, dismissalPolicy: .immediate)
+          }
+          return encodeJSON(["ok": true, "active": false])
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+          return encodeJSON(["ok": false, "error": "系统未开启实时活动权限，请在设置中允许海大课表开启实时活动"])
         }
         let termLabel = (obj["termLabel"] as? String) ?? "海大课表"
         let weekNum = (obj["week"] as? Int) ?? 1
@@ -1658,8 +1930,12 @@ enum GdouIosWidgetBridge {
           state: stateStr
         )
         let content = ActivityContent(state: contentState, staleDate: Date().addingTimeInterval(3600))
-        if let existing = Activity<GdouScheduleActivityAttributes>.activities.first {
+        let existingActivities = Activity<GdouScheduleActivityAttributes>.activities
+        if let existing = existingActivities.first {
           await existing.update(content)
+          for duplicate in existingActivities.dropFirst() {
+            await duplicate.end(duplicate.content, dismissalPolicy: .immediate)
+          }
           return encodeJSON(["ok": true, "active": true, "updated": true])
         }
         do {
@@ -1795,6 +2071,27 @@ enum GdouIosWidgetBridge {
           #else
           respData = Data("{\"ok\":false,\"error\":\"StoreKit unavailable\"}".utf8)
           #endif
+        case "theme/set-interface-style":
+          let styleStr = (((try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any])?["style"] as? String ?? "system").lowercased()
+          await MainActor.run {
+            let uiStyle: UIUserInterfaceStyle
+            switch styleStr {
+            case "dark":
+              uiStyle = .dark
+            case "light":
+              uiStyle = .light
+            default:
+              uiStyle = .unspecified
+            }
+            for scene in UIApplication.shared.connectedScenes {
+              if let ws = scene as? UIWindowScene {
+                for win in ws.windows {
+                  win.overrideUserInterfaceStyle = uiStyle
+                }
+              }
+            }
+          }
+          respData = Data("{\"ok\":true}".utf8)
         default:
           respData = Data("{\"ok\":false,\"error\":\"Unknown GdouNativeCore action\"}".utf8)
         }
@@ -1828,8 +2125,24 @@ struct GdouCachedWidgetSnapshot: Sendable {
 /// fresh across day rollovers and class boundaries without holding credentials.
 enum GdouBackgroundRefreshManager {
   private final class TaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
     let task: BGTask
-    init(_ task: BGTask) { self.task = task }
+
+    init(_ task: BGTask) {
+      self.task = task
+    }
+
+    func complete(success: Bool) {
+      lock.lock()
+      if finished {
+        lock.unlock()
+        return
+      }
+      finished = true
+      lock.unlock()
+      task.setTaskCompleted(success: success)
+    }
   }
 
   @MainActor
@@ -1848,14 +2161,25 @@ enum GdouBackgroundRefreshManager {
     BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
       let box = TaskBox(task)
       scheduleNextRefresh()
-      Task {
+      let workTask = Task {
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "GdouScheduleHomeWidget")
         WidgetCenter.shared.reloadAllTimelines()
         #endif
-        await refreshLiveActivityFromCachedSnapshot()
-        box.task.setTaskCompleted(success: true)
+        await refreshLiveActivityFromCachedSnapshot(allowCreate: false)
+        box.complete(success: !Task.isCancelled)
       }
+      task.expirationHandler = {
+        workTask.cancel()
+        box.complete(success: false)
+      }
+    }
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      scheduleNextRefresh()
     }
     #endif
   }
@@ -1868,39 +2192,172 @@ enum GdouBackgroundRefreshManager {
     #endif
   }
 
-  static func loadCachedSnapshot() -> GdouCachedWidgetSnapshot? {
+  private static func parseTimeRangeMinutes(_ range: String) -> (Int, Int) {
+    let parts = range.split(separator: "-")
+    guard parts.count == 2 else { return (0, 0) }
+    func toMin(_ s: Substring) -> Int {
+      let hm = s.trimmingCharacters(in: .whitespaces).split(separator: ":")
+      guard hm.count == 2, let h = Int(hm[0]), let m = Int(hm[1]) else { return 0 }
+      return h * 60 + m
+    }
+    return (toMin(parts[0]), toMin(parts[1]))
+  }
+
+  private static func formatCountdown(_ mins: Int) -> String {
+    let safe = max(1, mins)
+    if safe >= 60 {
+      let h = safe / 60
+      let r = safe % 60
+      return r > 0 ? "\(h)小时\(r)分" : "\(h)小时"
+    }
+    return "\(safe)分钟"
+  }
+
+  static func loadCachedSnapshot(at date: Date = Date()) -> GdouCachedWidgetSnapshot? {
     let storageKey = "gdou_widget_payload_v1"
     guard let raw = UserDefaults.standard.string(forKey: storageKey),
           let data = raw.data(using: .utf8),
           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
       return nil
     }
-    let rawItems = (obj["todayItems"] as? [[String: Any]]) ?? []
-    let rows = rawItems.compactMap { row -> GdouCachedWidgetRow? in
+
+    let cal = Calendar.current
+    let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+    let todayStr = String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
+    let nowMin = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+
+    let upcomingDays = (obj["upcomingDays"] as? [[String: Any]]) ?? []
+    let matchedDay = upcomingDays.first { ($0["dateStr"] as? String) == todayStr }
+    let nextClassDay = upcomingDays.first { day in
+      let dStr = (day["dateStr"] as? String) ?? ""
+      let items = (day["items"] as? [[String: Any]]) ?? []
+      return dStr > todayStr && !items.isEmpty
+    }
+
+    let payloadDateStr = (obj["dateStr"] as? String) ?? ""
+    let rawItems: [[String: Any]]
+    if let matched = matchedDay {
+      rawItems = (matched["items"] as? [[String: Any]]) ?? []
+    } else if payloadDateStr.isEmpty || payloadDateStr == todayStr {
+      rawItems = (obj["todayItems"] as? [[String: Any]]) ?? []
+    } else {
+      rawItems = []
+    }
+
+    let termLabel = (obj["termLabel"] as? String) ?? "海大课表"
+    let week = (matchedDay?["week"] as? Int) ?? (obj["week"] as? Int) ?? 1
+    let matchedWeekday = (matchedDay?["weekdayLabel"] as? String) ?? ""
+    let weekdayLabel = !matchedWeekday.isEmpty ? matchedWeekday : ((obj["weekdayLabel"] as? String) ?? "")
+    let isHoliday = (matchedDay?["isHoliday"] as? Bool) ?? ((obj["state"] as? String) == "holiday")
+    let holidayLabel = (matchedDay?["holidayLabel"] as? String) ?? ""
+
+    struct ParsedRow {
+      let name: String
+      let location: String
+      let time: String
+      let sectionText: String
+      let startMin: Int
+      let endMin: Int
+      let startText: String
+    }
+
+    let parsedRows: [ParsedRow] = rawItems.compactMap { row in
       let name = (row["name"] as? String) ?? ""
       guard !name.isEmpty else { return nil }
-      return GdouCachedWidgetRow(
-        time: (row["time"] as? String) ?? "",
+      let time = (row["time"] as? String) ?? ""
+      let parsedRange = parseTimeRangeMinutes(time)
+      let startMin = ((row["startMin"] as? NSNumber)?.intValue ?? 0) > 0
+        ? ((row["startMin"] as? NSNumber)?.intValue ?? 0)
+        : parsedRange.0
+      let endMin = ((row["endMin"] as? NSNumber)?.intValue ?? 0) > 0
+        ? ((row["endMin"] as? NSNumber)?.intValue ?? 0)
+        : parsedRange.1
+      let startText = time.split(separator: "-").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? time
+      return ParsedRow(
         name: name,
-        location: (row["location"] as? String) ?? ""
+        location: (row["location"] as? String) ?? "",
+        time: time,
+        sectionText: (row["sectionText"] as? String) ?? "",
+        startMin: startMin,
+        endMin: endMin,
+        startText: startText
       )
     }
+
+    let todayRows = parsedRows.map { GdouCachedWidgetRow(time: $0.time, name: $0.name, location: $0.location) }
+
+    var headline: String
+    var subline: String
+    var activeRoom = ""
+    var activeTime = ""
+    var state = "empty"
+
+    if !parsedRows.isEmpty {
+      if let ongoing = parsedRows.first(where: { $0.startMin > 0 && $0.endMin > 0 && nowMin >= $0.startMin && nowMin < $0.endMin }) {
+        let minsLeft = max(1, ongoing.endMin - nowMin)
+        headline = "上课中 · \(ongoing.name)"
+        subline = "\(ongoing.location) · \(ongoing.sectionText) · 距下课 \(minsLeft) 分钟"
+        activeRoom = ongoing.location
+        activeTime = ongoing.time
+        state = "ongoing"
+      } else if let upcoming = parsedRows.first(where: { $0.startMin > 0 && nowMin < $0.startMin }) {
+        let minsUntil = max(1, upcoming.startMin - nowMin)
+        headline = "下节 \(upcoming.startText) · \(upcoming.name)"
+        subline = "\(upcoming.location) · \(upcoming.sectionText) · 还有 \(formatCountdown(minsUntil))"
+        activeRoom = upcoming.location
+        activeTime = upcoming.time
+        state = "upcoming"
+      } else {
+        headline = "今日 \(parsedRows.count) 节课已结束"
+        if let nd = nextClassDay,
+           let ndItems = nd["items"] as? [[String: Any]],
+           let first = ndItems.first {
+          let ndWeekday = (nd["weekdayLabel"] as? String) ?? "下个上课日"
+          subline = "下个上课日：\(ndWeekday)（共 \(ndItems.count) 节）"
+          activeRoom = (first["location"] as? String) ?? ""
+          activeTime = (first["time"] as? String) ?? ""
+        } else {
+          subline = "今日课程已全部结束，好好休息"
+        }
+        state = "done"
+      }
+    } else if isHoliday {
+      headline = holidayLabel.isEmpty ? "法定节假日 · 今日停课" : "\(holidayLabel) · 今日停课"
+      subline = "祝假期愉快，可打开海大课表查看调休安排"
+      state = "holiday"
+    } else {
+      headline = "今日无排课"
+      if let nd = nextClassDay,
+         let ndItems = nd["items"] as? [[String: Any]] {
+        let ndWeekday = (nd["weekdayLabel"] as? String) ?? "下个上课日"
+        subline = "下个上课日：\(ndWeekday)（共 \(ndItems.count) 节）"
+      } else {
+        subline = "第\(week)周 \(weekdayLabel) · 自由安排时间"
+      }
+      state = "empty"
+    }
+
     return GdouCachedWidgetSnapshot(
-      termLabel: (obj["termLabel"] as? String) ?? "海大课表",
-      week: (obj["week"] as? Int) ?? 1,
-      weekdayLabel: (obj["weekdayLabel"] as? String) ?? "",
-      headline: (obj["headline"] as? String) ?? "今日无排课",
-      subline: (obj["subline"] as? String) ?? "",
-      activeRoom: (obj["activeCourseRoom"] as? String) ?? "",
-      activeTime: (obj["activeCourseTime"] as? String) ?? "",
-      state: (obj["state"] as? String) ?? "upcoming",
-      todayRows: rows
+      termLabel: termLabel,
+      week: week,
+      weekdayLabel: weekdayLabel,
+      headline: headline,
+      subline: subline,
+      activeRoom: activeRoom,
+      activeTime: activeTime,
+      state: state,
+      todayRows: todayRows
     )
   }
 
   @discardableResult
-  static func refreshLiveActivityFromCachedSnapshot() async -> Bool {
+  static func refreshLiveActivityFromCachedSnapshot(allowCreate: Bool = false) async -> Bool {
     guard let snap = loadCachedSnapshot() else { return false }
+    if !allowCreate,
+       let enabledObj = UserDefaults.standard.object(forKey: GdouIosWidgetBridge.liveActivityEnabledKey) as? Bool,
+       !enabledObj {
+      return false
+    }
     #if canImport(ActivityKit)
     if #available(iOS 16.2, *) {
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
@@ -1913,9 +2370,16 @@ enum GdouBackgroundRefreshManager {
         state: snap.state
       )
       let content = ActivityContent(state: contentState, staleDate: Date().addingTimeInterval(3600))
-      if let existing = Activity<GdouScheduleActivityAttributes>.activities.first {
+      let existingActivities = Activity<GdouScheduleActivityAttributes>.activities
+      if let existing = existingActivities.first {
         await existing.update(content)
+        for duplicate in existingActivities.dropFirst() {
+          await duplicate.end(duplicate.content, dismissalPolicy: .immediate)
+        }
         return true
+      }
+      guard allowCreate else {
+        return false
       }
       do {
         _ = try Activity.request(

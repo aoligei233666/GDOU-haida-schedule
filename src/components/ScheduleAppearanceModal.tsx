@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,9 +12,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WALLPAPER_PRESETS } from '../constants/gdouTimetable';
-import { pickNativeBackgroundImage } from '../services/nativeWidgetBridge';
-import { COLORS } from '../theme/colors';
+import {
+  pickNativeBackgroundImage,
+  resolveWallpaperDisplayUri,
+} from '../services/nativeWidgetBridge';
+import { AppColorPalette } from '../theme/colors';
+import { useAppTheme } from '../theme/ThemeContext';
 import { AppSettings, ScheduleAppearanceSettings, ScheduleWallpaperPreset } from '../types/models';
 
 interface Props {
@@ -23,6 +28,7 @@ interface Props {
   onUpdateSettings: (next: AppSettings) => void;
   onOpenPosterExport: () => void;
   onClose: () => void;
+  onDismiss?: () => void;
 }
 
 const DIM_STEPS = [
@@ -46,9 +52,17 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
   onUpdateSettings,
   onOpenPosterExport,
   onClose,
+  onDismiss,
 }) => {
+  const { colors, isDark } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [picking, setPicking] = useState(false);
   const appearance = settings.appearance;
+  const resolvedWallpaperUri = useMemo(
+    () => resolveWallpaperDisplayUri(appearance.customBackgroundUri),
+    [appearance.customBackgroundUri]
+  );
 
   const updateAppearance = (patch: Partial<ScheduleAppearanceSettings>) => {
     onUpdateSettings({
@@ -83,41 +97,50 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={onClose}
+      onDismiss={onDismiss}
+    >
       <View style={styles.root}>
         <View style={styles.header}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle}>课表换肤 & 导出高清课表图</Text>
-            <Text style={styles.headerSub}>自定义相册背景、透明度调节与 1240×2160 高清长图导出</Text>
+          <View style={styles.headerTitleWrap}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              课表换肤 & 导出高清课表图
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              自定义相册背景、透明度调节与 1240×2160 高清长图导出
+            </Text>
           </View>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn} hitSlop={10}>
-            <Ionicons name="close" size={24} color={COLORS.textSecondary} />
+            <Ionicons name="close" size={24} color={colors.textSecondary} />
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: Math.max(insets.bottom + 12, 20) },
+          ]}
+        >
           {/* HD Export Hero Button */}
-          <TouchableOpacity
-            style={styles.exportHeroBtn}
-            onPress={() => {
-              onClose();
-              setTimeout(onOpenPosterExport, 120);
-            }}
-          >
-            <Ionicons name="image-outline" size={20} color={COLORS.white} />
-            <View style={{ flex: 1 }}>
+          <TouchableOpacity style={styles.exportHeroBtn} onPress={onOpenPosterExport}>
+            <Ionicons name="image-outline" size={20} color={colors.white} />
+            <View style={styles.flexOne}>
               <Text style={styles.exportHeroTitle}>一键生成并导出本周高清课表图 (PNG)</Text>
               <Text style={styles.exportHeroSub}>
                 完整包含全部 12 节、当前壁纸皮肤、调休标注与情侣同屏，适合设为锁屏壁纸
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={COLORS.white} />
+            <Ionicons name="chevron-forward" size={18} color={colors.white} />
           </TouchableOpacity>
 
           {/* Custom Photo Picker Card */}
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Ionicons name="images-outline" size={17} color={COLORS.oceanPrimary} />
+              <Ionicons name="images-outline" size={17} color={colors.oceanPrimary} />
               <Text style={styles.cardTitle}>自定义相册背景图（零相册权限读取）</Text>
             </View>
             <Text style={styles.cardDesc}>
@@ -126,11 +149,13 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
 
             {appearance.customBackgroundUri && (
               <View style={styles.previewWrap}>
-                <Image
-                  source={{ uri: appearance.customBackgroundUri }}
-                  style={styles.previewImg}
-                  resizeMode="cover"
-                />
+                {resolvedWallpaperUri ? (
+                  <Image
+                    source={{ uri: resolvedWallpaperUri }}
+                    style={styles.previewImg}
+                    resizeMode="cover"
+                  />
+                ) : null}
                 <View style={styles.previewActions}>
                   <TouchableOpacity
                     style={[
@@ -142,8 +167,9 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
                     <Text
                       style={[
                         styles.smallBtnText,
-                        appearance.wallpaperPreset === 'custom_photo' && { color: COLORS.white },
+                        appearance.wallpaperPreset === 'custom_photo' && { color: colors.white },
                       ]}
+                      numberOfLines={1}
                     >
                       {appearance.wallpaperPreset === 'custom_photo' ? '正在使用此背景' : '启用此图片'}
                     </Text>
@@ -157,7 +183,9 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
                       })
                     }
                   >
-                    <Text style={styles.clearBtnText}>移除背景图</Text>
+                    <Text style={styles.clearBtnText} numberOfLines={1}>
+                      移除背景图
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -169,11 +197,18 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
               disabled={picking}
             >
               {picking ? (
-                <ActivityIndicator size="small" color={COLORS.oceanPrimary} />
+                <ActivityIndicator
+                  size="small"
+                  color={isDark ? '#E0F2FE' : colors.oceanPrimary}
+                />
               ) : (
-                <Ionicons name="cloud-upload-outline" size={18} color={COLORS.oceanPrimary} />
+                <Ionicons
+                  name="cloud-upload-outline"
+                  size={18}
+                  color={isDark ? '#E0F2FE' : colors.oceanPrimary}
+                />
               )}
-              <Text style={styles.pickBtnText}>
+              <Text style={styles.pickBtnText} numberOfLines={1}>
                 {picking ? '正在打开系统相册...' : '从手机相册选择自定义壁纸'}
               </Text>
             </TouchableOpacity>
@@ -182,7 +217,7 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
           {/* Built-in Presets */}
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Ionicons name="color-palette-outline" size={17} color={COLORS.oceanPrimary} />
+              <Ionicons name="color-palette-outline" size={17} color={colors.oceanPrimary} />
               <Text style={styles.cardTitle}>海大主题预设皮肤</Text>
             </View>
             <View style={styles.presetGrid}>
@@ -200,13 +235,19 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
                   >
                     <View style={[styles.presetDot, { backgroundColor: p.accentColor }]} />
                     <Text
-                      style={[styles.presetLabel, p.isDark && { color: '#F8FAFC' }]}
+                      style={[
+                        styles.presetLabel,
+                        { color: p.isDark ? '#F8FAFC' : '#0F172A' },
+                      ]}
                       numberOfLines={1}
                     >
                       {p.label}
                     </Text>
                     <Text
-                      style={[styles.presetDesc, p.isDark && { color: '#94A3B8' }]}
+                      style={[
+                        styles.presetDesc,
+                        { color: p.isDark ? '#94A3B8' : '#475569' },
+                      ]}
                       numberOfLines={1}
                     >
                       {p.desc}
@@ -263,99 +304,152 @@ export const ScheduleAppearanceModal: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: COLORS.bg },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingTop: Platform.OS === 'ios' ? 18 : 16,
-    paddingBottom: 12,
-    backgroundColor: COLORS.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  headerTitle: { fontSize: 18, fontWeight: '700', color: COLORS.oceanDeep },
-  headerSub: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
-  closeBtn: { padding: 4 },
-  content: { padding: 14, paddingBottom: 38, gap: 12 },
-  exportHeroBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: COLORS.oceanPrimary,
-    borderRadius: 14,
-    padding: 14,
-  },
-  exportHeroTitle: { fontSize: 14.5, fontWeight: '700', color: COLORS.white },
-  exportHeroSub: { fontSize: 11.5, color: '#E0F2FE', marginTop: 2, lineHeight: 16 },
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
-  cardTitle: { fontSize: 14.5, fontWeight: '700', color: COLORS.textPrimary },
-  cardDesc: { fontSize: 12, color: COLORS.textSecondary, lineHeight: 17, marginBottom: 10 },
-  previewWrap: { marginBottom: 10, gap: 8 },
-  previewImg: { width: '100%', height: 130, borderRadius: 10, backgroundColor: COLORS.borderLight },
-  previewActions: { flexDirection: 'row', gap: 8 },
-  smallBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: COLORS.oceanPrimary,
-    alignItems: 'center',
-  },
-  smallBtnActive: { backgroundColor: COLORS.oceanPrimary },
-  smallBtnText: { fontSize: 12.5, fontWeight: '700', color: COLORS.oceanPrimary },
-  clearBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: COLORS.dangerLight,
-    alignItems: 'center',
-  },
-  clearBtnText: { fontSize: 12.5, fontWeight: '700', color: COLORS.danger },
-  pickBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 11,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.oceanPrimary,
-    backgroundColor: COLORS.oceanLight,
-  },
-  pickBtnText: { fontSize: 13.5, fontWeight: '700', color: COLORS.oceanDeep },
-  presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 },
-  presetCard: {
-    width: '31%',
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 3,
-  },
-  presetDot: { width: 16, height: 16, borderRadius: 8, marginBottom: 4 },
-  presetLabel: { fontSize: 12.5, fontWeight: '700', color: COLORS.textPrimary },
-  presetDesc: { fontSize: 10.5, color: COLORS.textSecondary },
-  subLabel: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary, marginTop: 10, marginBottom: 6 },
-  stepRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  stepChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  stepChipActive: { backgroundColor: COLORS.oceanPrimary, borderColor: COLORS.oceanPrimary },
-  stepChipText: { fontSize: 12, fontWeight: '600', color: COLORS.textSecondary },
-  stepChipTextActive: { color: COLORS.white },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    root: { flex: 1, backgroundColor: colors.bg },
+    flexOne: { flex: 1, minWidth: 0 },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      paddingHorizontal: 18,
+      paddingTop: Platform.OS === 'ios' ? 18 : 16,
+      paddingBottom: 12,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+    },
+    headerTitleWrap: { flex: 1, minWidth: 0 },
+    headerTitle: {
+      fontSize: 18,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+      flexShrink: 1,
+    },
+    headerSub: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
+    closeBtn: { padding: 4 },
+    content: { padding: 14, gap: 12 },
+    exportHeroBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      borderRadius: 14,
+      minHeight: 48,
+      padding: 14,
+    },
+    exportHeroTitle: {
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: colors.white,
+      flexShrink: 1,
+    },
+    exportHeroSub: { fontSize: 11.5, color: '#E0F2FE', marginTop: 2, lineHeight: 16 },
+    card: {
+      backgroundColor: colors.surface,
+      borderRadius: 14,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+    cardTitle: {
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: colors.textPrimary,
+      flexShrink: 1,
+    },
+    cardDesc: { fontSize: 12, color: colors.textSecondary, lineHeight: 17, marginBottom: 10 },
+    previewWrap: { marginBottom: 10, gap: 8 },
+    previewImg: {
+      width: '100%',
+      height: 130,
+      borderRadius: 10,
+      backgroundColor: colors.borderLight,
+    },
+    previewActions: { flexDirection: 'row', gap: 8 },
+    smallBtn: {
+      flex: 1,
+      minHeight: 42,
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.oceanPrimary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    smallBtnActive: {
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+    },
+    smallBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.oceanPrimary,
+      flexShrink: 1,
+    },
+    clearBtn: {
+      minHeight: 42,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 8,
+      backgroundColor: colors.dangerLight,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    clearBtnText: { fontSize: 12.5, fontWeight: '700', color: colors.danger, flexShrink: 1 },
+    pickBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      minHeight: 44,
+      paddingVertical: 11,
+      paddingHorizontal: 12,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.oceanPrimary,
+      backgroundColor: colors.oceanLight,
+    },
+    pickBtnText: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: isDark ? '#E0F2FE' : colors.oceanDeep,
+      flexShrink: 1,
+    },
+    presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 },
+    presetCard: {
+      width: '31%',
+      borderRadius: 10,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: 3,
+    },
+    presetDot: { width: 16, height: 16, borderRadius: 8, marginBottom: 4 },
+    presetLabel: { fontSize: 12.5, fontWeight: '700' },
+    presetDesc: { fontSize: 10.5 },
+    subLabel: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.textSecondary,
+      marginTop: 10,
+      marginBottom: 6,
+    },
+    stepRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    stepChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 8,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    stepChipActive: {
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      borderColor: colors.oceanPrimary,
+    },
+    stepChipText: { fontSize: 12, fontWeight: '600', color: colors.textSecondary },
+    stepChipTextActive: { color: colors.white },
+  });

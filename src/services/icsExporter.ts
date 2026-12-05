@@ -23,14 +23,14 @@ export async function exportAndShareIcs(
 ): Promise<IcsExportResult> {
   const content = buildGdouIcsContent(courses, exams, settings, termLabel);
   const file = new File(Paths.cache, 'haida-schedule.ics');
-  file.write(content);
+  await file.write(content);
 
   const canShare = await Sharing.isAvailableAsync();
   if (canShare) {
     await Sharing.shareAsync(file.uri, {
       mimeType: 'text/calendar',
       dialogTitle: '导出海大课表 (.ics 日历文件)',
-      UTI: 'public.calendar-event',
+      UTI: 'com.apple.ical.ics',
     });
     return { uri: file.uri, shared: true };
   }

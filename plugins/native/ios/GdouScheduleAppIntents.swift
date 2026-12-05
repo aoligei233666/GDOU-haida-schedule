@@ -36,7 +36,7 @@ struct RefreshGdouLiveActivityIntent: AppIntent {
     WidgetCenter.shared.reloadTimelines(ofKind: "GdouScheduleHomeWidget")
     WidgetCenter.shared.reloadAllTimelines()
     #endif
-    let started = await GdouBackgroundRefreshManager.refreshLiveActivityFromCachedSnapshot()
+    let started = await GdouBackgroundRefreshManager.refreshLiveActivityFromCachedSnapshot(allowCreate: true)
     if started {
       return .result(dialog: "已刷新海大课表桌面小组件并更新灵动岛实时状态。")
     }
@@ -44,7 +44,7 @@ struct RefreshGdouLiveActivityIntent: AppIntent {
   }
 }
 
-@available(iOS 16.0, *)
+@available(iOS 16.4, *)
 struct GdouScheduleAppShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
     AppShortcut(

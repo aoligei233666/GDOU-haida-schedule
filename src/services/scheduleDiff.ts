@@ -137,7 +137,7 @@ export function computeScheduleDiff(
         afterText: formatWeeks(newC),
       });
     }
-    if (teacherChanged && !roomChanged && !slotChanged && !weeksChanged) {
+    if (teacherChanged) {
       entries.push({
         id: `diff-teacher-${seq++}`,
         kind: 'teacher_changed',

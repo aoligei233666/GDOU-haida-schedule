@@ -11,21 +11,59 @@ export const FORBIDDEN_CREDENTIAL_KEYS = new Set([
   'passwd',
   'cookie',
   'cookies',
+  'set-cookie',
   'token',
+  'authorization',
+  'secret',
+  'ticket',
+  'captcha',
+  'lt',
+  'sessionid',
   'jsessionid',
   'wfwsessid',
   'tgc',
   'castgc',
+  'smscode',
+  'dynamiccode',
+  'authcode',
   'pwdencryptsalt',
   'pwdEncryptSalt',
   'execution',
   'salt',
 ]);
 
-const SENSITIVE_VALUE_REGEXES: RegExp[] = [
-  /(\b(?:JSESSIONID|WFWSESSID|CASTGC|TGC|pwdEncryptSalt|password|passwd|ticket|token)\s*=\s*)([^;&\s"'<>]+)/gi,
-  /(\b(?:Cookie|Set-Cookie)\s*:\s*)([^\r\n]+)/gi,
-  /(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)([^\s\r\n]+)/gi,
+function isForbiddenKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return (
+    FORBIDDEN_CREDENTIAL_KEYS.has(lower) ||
+    FORBIDDEN_CREDENTIAL_KEYS.has(key) ||
+    lower.startsWith('x-gdou-')
+  );
+}
+
+const SENSITIVE_VALUE_RULES: Array<{ pattern: RegExp; replacement: string }> = [
+  {
+    pattern:
+      /(\b(?:JSESSIONID|WFWSESSID|CASTGC|TGC|pwdEncryptSalt|password|passwd|ticket|token)\s*=\s*)([^;&\s"'<>]+)/gi,
+    replacement: '$1[REDACTED]',
+  },
+  {
+    pattern: /(\b(?:Cookie|Set-Cookie)\s*:\s*)([^\r\n]+)/gi,
+    replacement: '$1[REDACTED]',
+  },
+  {
+    pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)([^\s\r\n]+)/gi,
+    replacement: '$1[REDACTED]',
+  },
+  {
+    pattern:
+      /("(?:password|passwd|pwd|token|cookie|authorization|secret|castgc|jsessionid|wfwsessid|ticket|smscode)"\s*:\s*")(?!\[REDACTED\]")([^"]+)(")/gi,
+    replacement: '$1[REDACTED]$3',
+  },
+  {
+    pattern: /\bST-\d+-[A-Za-z0-9._-]+\b/g,
+    replacement: '[REDACTED]',
+  },
 ];
 
 /**
@@ -41,10 +79,10 @@ export function sanitizeEndpointUrl(rawUrl: string): string {
 
 export function containsSensitiveCredentialValue(text: string): boolean {
   if (!text) return false;
-  for (const re of SENSITIVE_VALUE_REGEXES) {
-    re.lastIndex = 0;
-    if (re.test(text)) {
-      re.lastIndex = 0;
+  for (const { pattern } of SENSITIVE_VALUE_RULES) {
+    pattern.lastIndex = 0;
+    if (pattern.test(text)) {
+      pattern.lastIndex = 0;
       return true;
     }
   }
@@ -54,10 +92,10 @@ export function containsSensitiveCredentialValue(text: string): boolean {
 export function redactSensitiveStringValues(text: string): string {
   if (!text) return text;
   let out = text;
-  for (const re of SENSITIVE_VALUE_REGEXES) {
-    re.lastIndex = 0;
-    out = out.replace(re, '$1[REDACTED]');
-    re.lastIndex = 0;
+  for (const { pattern, replacement } of SENSITIVE_VALUE_RULES) {
+    pattern.lastIndex = 0;
+    out = out.replace(pattern, replacement);
+    pattern.lastIndex = 0;
   }
   return out;
 }
@@ -72,7 +110,7 @@ export function sanitizeForZeroRetention<T>(value: T): T {
   if (value && typeof value === 'object') {
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_CREDENTIAL_KEYS.has(k.toLowerCase()) || FORBIDDEN_CREDENTIAL_KEYS.has(k)) {
+      if (isForbiddenKey(k)) {
         continue;
       }
       clean[k] = sanitizeForZeroRetention(v);
@@ -96,7 +134,7 @@ export function findForbiddenCredentialKeys(obj: unknown, pathPrefix = ''): stri
     } else if (cur && typeof cur === 'object') {
       for (const [k, v] of Object.entries(cur as Record<string, unknown>)) {
         const fullKey = prefix ? `${prefix}.${k}` : k;
-        if (FORBIDDEN_CREDENTIAL_KEYS.has(k.toLowerCase()) || FORBIDDEN_CREDENTIAL_KEYS.has(k)) {
+        if (isForbiddenKey(k)) {
           found.push(fullKey);
         }
         inspect(v, fullKey);

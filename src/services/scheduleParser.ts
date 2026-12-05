@@ -1,11 +1,29 @@
 import { COURSE_PALETTE } from '../theme/colors';
 import { CourseItem, PeriodTime } from '../types/models';
 
+function firstNonEmpty(...vals: Array<unknown>): string {
+  for (const v of vals) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s.length > 0) return s;
+  }
+  return '';
+}
+
+function shortSignatureHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash.toString(36);
+}
+
 /**
  * Parse 正方教务 `zcd` week expressions into a sorted array of unique week numbers.
  * Examples handled:
  * - "1-16周"
- * - "1-16周(单)" / "2-16周(双)"
+ * - "1-16周(单)" / "1-16周(单周)" / "2-16(双周)"
  * - "1-4周,6-12周(双),15周"
  * - "第3周" / "3,5,7周"
  */
@@ -25,7 +43,7 @@ export function parseWeekExpression(zcd: string): number[] {
   for (const seg of segments) {
     const isOdd = seg.includes('单');
     const isEven = seg.includes('双');
-    const cleaned = seg.replace(/周|\(\s*[单双]\s*\)|[单双]/g, '').trim();
+    const cleaned = seg.replace(/\(\s*[单双]\s*周?\s*\)|周|[单双]/g, '').trim();
 
     const rangeMatch = cleaned.match(/^(\d+)\s*[-~至]\s*(\d+)$/);
     if (rangeMatch) {
@@ -92,18 +110,21 @@ export function parseSectionRange(
   }
 
   // Fallback: Zhengfang `oldjc` bitmask (bit i-1 set => section i active, e.g. 3 => 0b11 => 1-2)
-  const mask = parseInt(String(oldjc ?? '').trim(), 10);
-  if (Number.isFinite(mask) && mask > 0 && mask < 1 << 16) {
-    let first = 0;
-    let last = 0;
-    for (let sec = 1; sec <= 16; sec++) {
-      if ((mask & (1 << (sec - 1))) !== 0) {
-        if (!first) first = sec;
-        last = sec;
+  const oldjcStr = String(oldjc ?? '').trim();
+  if (/^\d+$/.test(oldjcStr)) {
+    const mask = parseInt(oldjcStr, 10);
+    if (Number.isFinite(mask) && mask > 0 && mask < 1 << 16) {
+      let first = 0;
+      let last = 0;
+      for (let sec = 1; sec <= 16; sec++) {
+        if ((mask & (1 << (sec - 1))) !== 0) {
+          if (!first) first = sec;
+          last = sec;
+        }
       }
-    }
-    if (first >= 1 && last >= first) {
-      return { startSection: first, endSection: last };
+      if (first >= 1 && last >= first) {
+        return { startSection: first, endSection: last };
+      }
     }
   }
 
@@ -158,17 +179,17 @@ export function parseZfPeriodTimesResponse(raw: unknown): PeriodTime[] {
   const bySection = new Map<number, PeriodTime>();
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const secRaw = row.jcdm ?? row.jcbh ?? row.jc ?? row.jcmc ?? row.xh;
-    const secMatch = String(secRaw ?? '').match(/(\d+)/);
+    const secRaw = firstNonEmpty(row.jcdm, row.jcbh, row.jc, row.jcmc, row.xh);
+    const secMatch = secRaw.match(/(\d+)/);
     if (!secMatch) continue;
     const section = parseInt(secMatch[1], 10);
     if (!Number.isFinite(section) || section < 1 || section > 16) continue;
 
-    let start = normalizeTimeToken(row.qssj ?? row.kssj);
-    let end = normalizeTimeToken(row.jssj ?? row.xksj);
+    let start = normalizeTimeToken(firstNonEmpty(row.qssj, row.kssj));
+    let end = normalizeTimeToken(firstNonEmpty(row.jssj, row.xksj));
 
     if (!start || !end) {
-      const combined = String(row.sj ?? row.qzsj ?? row.sksj ?? '').trim();
+      const combined = firstNonEmpty(row.sj, row.qzsj, row.sksj);
       const rangeMatch = combined.match(/(\d{1,2}:\d{2})(?::\d{2})?\s*[-~至—–]\s*(\d{1,2}:\d{2})(?::\d{2})?/);
       if (rangeMatch) {
         start = normalizeTimeToken(rangeMatch[1]);
@@ -255,6 +276,7 @@ export function parseZfScheduleResponse(raw: unknown): {
   const kbList = Array.isArray(obj.kbList) ? (obj.kbList as RawZfCourse[]) : [];
 
   const seen = new Set<string>();
+  const usedIds = new Map<string, number>();
   const courses: CourseItem[] = [];
   const warnings: string[] = [];
   let campusId: string | undefined;
@@ -262,30 +284,32 @@ export function parseZfScheduleResponse(raw: unknown): {
 
   for (let idx = 0; idx < kbList.length; idx++) {
     const item = kbList[idx];
-    const name = String(item.kcmc ?? '').trim();
+    const name = firstNonEmpty(item.kcmc);
     if (!name) continue;
 
     if (!campusId && item.xqh_id) {
-      campusId = String(item.xqh_id).trim() || undefined;
+      campusId = firstNonEmpty(item.xqh_id) || undefined;
     }
     if (!campusName && item.xqmc) {
-      campusName = String(item.xqmc).trim() || undefined;
+      campusName = firstNonEmpty(item.xqmc) || undefined;
     }
 
-    const dayOfWeek = parseDayOfWeek(item.xqj ?? item.xqjmc);
+    const dayOfWeek = parseDayOfWeek(firstNonEmpty(item.xqj, item.xqjmc));
     const sectionRange = parseSectionRange(item.jc, item.jcs, item.jcor, item.oldjc);
-    const weekText = String(item.zcd ?? '').trim();
+    const weekText = firstNonEmpty(item.zcd);
     const weeks = parseWeekExpression(weekText);
-    const location = String(item.cdmc ?? item.jgmc ?? '待定教室').trim();
-    const teacher = String(item.xm ?? '待定教师').trim();
-    const code = String(item.kch ?? item.kch_id ?? '').trim();
-    const campus = String(item.xqmc ?? '').trim();
-    const credit = String(item.xf ?? '').trim();
-    const classGroup = String(item.jxbmc ?? item.skbj ?? '').trim();
+    const location = firstNonEmpty(item.cdmc, item.jgmc) || '待定教室';
+    const teacher = firstNonEmpty(item.xm) || '待定教师';
+    const code = firstNonEmpty(item.kch, item.kch_id);
+    const campus = firstNonEmpty(item.xqmc);
+    const credit = firstNonEmpty(item.xf);
+    const classGroup = firstNonEmpty(item.jxbmc, item.skbj);
 
     const missingParts: string[] = [];
-    if (dayOfWeek === null) missingParts.push(`星期(${String(item.xqj ?? item.xqjmc ?? '空')})`);
-    if (sectionRange === null) missingParts.push(`节次(${String(item.jcs ?? item.jc ?? item.jcor ?? '空')})`);
+    if (dayOfWeek === null) missingParts.push(`星期(${firstNonEmpty(item.xqj, item.xqjmc) || '空'})`);
+    if (sectionRange === null) {
+      missingParts.push(`节次(${firstNonEmpty(item.jcs, item.jc, item.jcor, item.oldjc) || '空'})`);
+    }
     if (weeks.length === 0) missingParts.push(`周次(${weekText || '空'})`);
 
     const parseWarning =
@@ -323,15 +347,36 @@ export function parseZfScheduleResponse(raw: unknown): {
           (a, b) => a - b
         );
         mergeTarget.weeks = mergedWeeks;
-        if (weekText && !mergeTarget.weekText.includes(weekText)) {
-          mergeTarget.weekText = `${mergeTarget.weekText},${weekText}`;
+        if (weekText) {
+          const existingSegs = new Set(
+            mergeTarget.weekText
+              .split(/[,，]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          );
+          const newSegs = weekText
+            .split(/[,，]/)
+            .map((s) => s.trim())
+            .filter((s) => Boolean(s) && !existingSegs.has(s));
+          if (newSegs.length > 0) {
+            mergeTarget.weekText = mergeTarget.weekText
+              ? `${mergeTarget.weekText},${newSegs.join(',')}`
+              : newSegs.join(',');
+          }
         }
         continue;
       }
     }
 
+    const displayWeekText = weekText || '周次待定';
+    const sigInput = `${code || name}|${effDay}|${effStart}-${effEnd}|${location}|${displayWeekText}`;
+    const baseId = `c-${code || stableColorIndex(name)}-${effDay}-${effStart}-${effEnd}-${shortSignatureHash(sigInput)}`;
+    const prevCount = usedIds.get(baseId) ?? 0;
+    usedIds.set(baseId, prevCount + 1);
+    const id = prevCount === 0 ? baseId : `${baseId}-${prevCount}`;
+
     courses.push({
-      id: `c-${code || stableColorIndex(name)}-${effDay}-${effStart}-${effEnd}-${idx}`,
+      id,
       name,
       code,
       teacher,
@@ -341,7 +386,7 @@ export function parseZfScheduleResponse(raw: unknown): {
       startSection: effStart,
       endSection: effEnd,
       weeks,
-      weekText: weekText || '周次待定',
+      weekText: displayWeekText,
       credit,
       classGroup,
       colorIndex: stableColorIndex(name),
@@ -389,15 +434,26 @@ export function parseLocalDate(ymd: string): Date {
 }
 
 /**
- * Compute 1-based academic week number from termStartDate (Week 1 Monday).
+ * Compute unclamped academic week number from termStartDate (Week 1 Monday) using UTC midnight
+ * calendar-day arithmetic (immune to DST spring-forward/fall-back off-by-one shifts).
+ * Returns <= 0 for pre-term dates before termStartDate and 1 for Week 1.
  */
-export function computeTermWeek(termStartDate: string, now: Date = new Date()): number {
+export function computeRawTermWeek(termStartDate: string, now: Date = new Date()): number {
   const start = parseLocalDateStrict(termStartDate);
   if (!start) return 1;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const diffDays = Math.floor((today.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
-  if (diffDays < 0) return 1;
+  const diffDays = Math.floor(
+    (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) -
+      Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())) /
+      86_400_000
+  );
   return Math.floor(diffDays / 7) + 1;
+}
+
+/**
+ * Compute 1-based academic week number from termStartDate (Week 1 Monday), clamped to >= 1 for UI pickers.
+ */
+export function computeTermWeek(termStartDate: string, now: Date = new Date()): number {
+  return Math.max(1, computeRawTermWeek(termStartDate, now));
 }
 
 /**

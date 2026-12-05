@@ -51,12 +51,21 @@ class GdouWeeklyWidgetProvider : AppWidgetProvider() {
         views.setTextViewText(R.id.weekly_body, "暂无排课缓存\n\n支持 7 天跨日自动滚动、调休标注与考试倒计时")
       } else {
         val termLabel = payload.optString("termLabel", "海大课表")
-        val week = payload.optInt("week", 1)
         val nextExam = payload.optString("nextExamTitle", "")
         val nextExamCd = payload.optString("nextExamCountdown", "")
         val upcomingDays = payload.optJSONArray("upcomingDays") ?: JSONArray()
+        var resolvedWeek = payload.optInt("week", 1)
+        for (i in 0 until upcomingDays.length()) {
+          val d = upcomingDays.optJSONObject(i) ?: continue
+          val dStr = d.optString("dateStr", "")
+          if (dStr >= todayDateStr) {
+            val w = d.optInt("week", 0)
+            if (w > 0) resolvedWeek = w
+            break
+          }
+        }
 
-        views.setTextViewText(R.id.weekly_header_title, "第${week}周 · $termLabel")
+        views.setTextViewText(R.id.weekly_header_title, "第${resolvedWeek}周 · $termLabel")
         views.setTextViewText(
           R.id.weekly_subline,
           if (nextExam.isNotEmpty() && nextExamCd.isNotEmpty()) {

@@ -1,8 +1,6 @@
 import {
-  DEFAULT_DESKTOP_UA,
   extractSafeHostname,
   GDOU_JW_SSO_SERVICE,
-  upgradeGdouHttpToHttps,
 } from '../../constants/gdouEndpoints';
 import {
   AuthRequestOptions,
@@ -11,17 +9,55 @@ import {
   OVERALL_TIMEOUT_REASON,
 } from './types';
 
+function isRunningInExpoGoRuntime(): boolean {
+  try {
+    const expoGlobal = (
+      globalThis as {
+        expo?: {
+          modules?: {
+            ExpoGo?: unknown;
+            ExponentConstants?: {
+              appOwnership?: string | null;
+              executionEnvironment?: string | null;
+            };
+          };
+        };
+      }
+    ).expo;
+    if (expoGlobal?.modules?.ExpoGo != null) {
+      return true;
+    }
+    const constants = expoGlobal?.modules?.ExponentConstants;
+    if (
+      constants &&
+      (constants.appOwnership === 'expo' || constants.executionEnvironment === 'storeClient')
+    ) {
+      return true;
+    }
+  } catch {
+    // Non-Expo or restricted runtime
+  }
+  return false;
+}
+
 /**
- * Detect whether code is running inside the native React Native runtime (Android/iOS),
+ * Detect whether code is running inside our standalone native React Native runtime (Android/iOS),
  * where our native OkHttp / URLProtocol interceptor is guaranteed to strip `X-Gdou-*`
  * internal control headers before any bytes hit the wire.
+ * Returns `false` in Node.js tests, Web, and Expo Go (where custom native interceptors are absent).
  */
 export function isNativeMobileRuntime(): boolean {
-  return (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.product === 'string' &&
-    navigator.product === 'ReactNative'
-  );
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.product !== 'string' ||
+    navigator.product !== 'ReactNative'
+  ) {
+    return false;
+  }
+  if (isRunningInExpoGoRuntime()) {
+    return false;
+  }
+  return true;
 }
 
 export function stripInternalControlHeaders(headers?: HeadersInit): HeadersInit | undefined {
@@ -198,11 +234,11 @@ export function createBoundedSyncController(externalSignal?: AbortSignal): {
 }
 
 export function extractHiddenInput(html: string, idOrName: string): string {
-  const tagRegex = new RegExp(`<input[^>]+(?:id|name)=["']${idOrName}["'][^>]*>`, 'gi');
+  const tagRegex = new RegExp(`<input[^>]*\\s(?:id|name)=["']${idOrName}["'][^>]*>`, 'gi');
   const matches = html.match(tagRegex);
   if (!matches) return '';
   for (let i = matches.length - 1; i >= 0; i--) {
-    const valMatch = matches[i].match(/value=["']([^"']*)["']/i);
+    const valMatch = matches[i].match(/(?:^|\s)\bvalue\s*=\s*["']([^"']*)["']/i);
     if (valMatch && valMatch[1]) {
       return valMatch[1];
     }

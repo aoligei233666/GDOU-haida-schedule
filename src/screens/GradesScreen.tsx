@@ -139,6 +139,14 @@ export const GradesScreen: React.FC<Props> = ({ grades, graduationAudit, onOpenS
     };
   }, [overallSummary.byCategory]);
 
+  const activeRequiredCredits = useMemo(() => {
+    let sum = 0;
+    for (const c of activeSummary.byCategory) {
+      if (c.category.includes('必修')) sum += c.credits;
+    }
+    return Math.round(sum * 100) / 100;
+  }, [activeSummary.byCategory]);
+
   const jumpToTermDetails = (termKey: string) => {
     setSelectedTerm(termKey);
     setSelectedCategory('ALL');
@@ -240,7 +248,7 @@ export const GradesScreen: React.FC<Props> = ({ grades, graduationAudit, onOpenS
           <View style={styles.heroCard}>
             <Text style={styles.heroValue}>{activeSummary.requiredGpa.toFixed(2)}</Text>
             <Text style={styles.heroLabel}>必修 GPA</Text>
-            <Text style={styles.heroMiniSub}>必修 {requiredVsElective.required}分</Text>
+            <Text style={styles.heroMiniSub}>必修 {activeRequiredCredits}分</Text>
           </View>
 
           <View style={styles.heroCard}>
@@ -267,7 +275,13 @@ export const GradesScreen: React.FC<Props> = ({ grades, graduationAudit, onOpenS
               size={14}
               color={viewTab === 'overview' ? COLORS.white : colors.textSecondary}
             />
-            <Text style={[styles.segmentText, viewTab === 'overview' && styles.segmentTextActive]}>
+            <Text
+              style={[styles.segmentText, viewTab === 'overview' && styles.segmentTextActive]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+              maxFontSizeMultiplier={1.15}
+            >
               成绩总览
             </Text>
           </TouchableOpacity>
@@ -278,10 +292,16 @@ export const GradesScreen: React.FC<Props> = ({ grades, graduationAudit, onOpenS
           >
             <Ionicons
               name="school-outline"
-              size={15}
+              size={14}
               color={viewTab === 'audit' ? COLORS.white : colors.textSecondary}
             />
-            <Text style={[styles.segmentText, viewTab === 'audit' && styles.segmentTextActive]}>
+            <Text
+              style={[styles.segmentText, viewTab === 'audit' && styles.segmentTextActive]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
+              maxFontSizeMultiplier={1.15}
+            >
               培养方案
             </Text>
           </TouchableOpacity>
@@ -292,10 +312,16 @@ export const GradesScreen: React.FC<Props> = ({ grades, graduationAudit, onOpenS
           >
             <Ionicons
               name="list"
-              size={15}
+              size={14}
               color={viewTab === 'details' ? COLORS.white : colors.textSecondary}
             />
-            <Text style={[styles.segmentText, viewTab === 'details' && styles.segmentTextActive]}>
+            <Text
+              style={[styles.segmentText, viewTab === 'details' && styles.segmentTextActive]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+              maxFontSizeMultiplier={1.15}
+            >
               成绩明细 ({grades.length})
             </Text>
           </TouchableOpacity>
@@ -1199,21 +1225,24 @@ const createStyles = (colors: AppColorPalette, isDark: boolean) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      height: 36,
+      minHeight: 36,
+      paddingHorizontal: 6,
+      paddingVertical: 6,
       borderRadius: 10,
       backgroundColor: isDark ? colors.surfaceElevated : colors.bg,
       borderWidth: 1,
       borderColor: colors.border,
-      gap: 6,
+      gap: 4,
     },
     segmentBtnActive: {
       backgroundColor: COLORS.oceanPrimary,
       borderColor: COLORS.oceanPrimary,
     },
     segmentText: {
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: '700',
       color: colors.textSecondary,
+      flexShrink: 1,
     },
     segmentTextActive: {
       color: COLORS.white,

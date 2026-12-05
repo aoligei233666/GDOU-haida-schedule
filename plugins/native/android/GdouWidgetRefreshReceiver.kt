@@ -72,7 +72,12 @@ class GdouWidgetRefreshReceiver : BroadcastReceiver() {
 
       val payload = GdouWidgetStore.readPayload(context) ?: return bestTriggerMs
       val upcomingDays = payload.optJSONArray("upcomingDays")
-      var todayItems = payload.optJSONArray("todayItems")
+      val payloadDateStr = payload.optString("dateStr", "")
+      var todayItems = if (payloadDateStr.isEmpty() || payloadDateStr == todayDateStr) {
+        payload.optJSONArray("todayItems")
+      } else {
+        null
+      }
       if (upcomingDays != null) {
         for (i in 0 until upcomingDays.length()) {
           val day = upcomingDays.optJSONObject(i) ?: continue

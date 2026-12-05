@@ -198,8 +198,8 @@ export async function ensureGdouCalendarTarget(): Promise<{
       }
     : null;
 
-  const existing = calendars.find(isDedicatedGdouCalendar);
-  if (existing && isWritableCalendar(existing)) {
+  const existing = calendars.find((c) => isDedicatedGdouCalendar(c) && isWritableCalendar(c));
+  if (existing) {
     // Repair legacy v1.1/v1.2 Android calendars that were created without VISIBLE=1 / SYNC_EVENTS=1
     if (
       Platform.OS === 'android' &&
@@ -607,7 +607,7 @@ export async function syncAllCoursesToCalendar(
 
   const { target, fallback } = await ensureGdouCalendarTarget();
   const nowMs = Date.now();
-  const reminderOffset = -Math.abs(settings.defaultCalendarReminderMinutes || 15);
+  const reminderOffset = -Math.abs(settings.defaultCalendarReminderMinutes ?? 15);
   const alarms = buildReminderAlarms([reminderOffset]);
 
   let skippedPast = 0;
@@ -712,7 +712,7 @@ export async function addSingleCourseToCalendar(
   }
 
   const { target, fallback } = await ensureGdouCalendarTarget();
-  const reminderOffset = -Math.abs(settings.defaultCalendarReminderMinutes || 15);
+  const reminderOffset = -Math.abs(settings.defaultCalendarReminderMinutes ?? 15);
   const alarms = buildReminderAlarms([reminderOffset]);
   const occurrences = getEffectiveCourseWallClockOccurrences(course, settings);
   const effectiveLocation = course.customLocation?.trim() || course.location;
@@ -786,40 +786,64 @@ export async function addSingleCourseToCalendar(
   };
 }
 
+function parseExamIsoShanghai(iso: string): Date | null {
+  const trimmed = String(iso ?? '').trim();
+  if (!trimmed) return null;
+  if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    const instant = new Date(trimmed);
+    return Number.isFinite(instant.getTime()) ? instant : null;
+  }
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (m) {
+    const d = shanghaiWallClockToDate(
+      parseInt(m[1], 10),
+      parseInt(m[2], 10),
+      parseInt(m[3], 10),
+      parseInt(m[4], 10),
+      parseInt(m[5], 10)
+    );
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+  const fallback = parseExamIsoLocal(trimmed);
+  return Number.isFinite(fallback.getTime()) ? fallback : null;
+}
+
 /**
  * Idempotently sync one or multiple exams into the calendar with dual reminders
  * (24 hours before + 60 minutes before), updating existing `[GDOU-EXAM:<id>]` events in-place.
  */
-export async function syncExamsToCalendar(exams: ExamItem[]): Promise<CalendarSyncSummary> {
+export async function syncExamsToCalendar(
+  exams: ExamItem[],
+  options: { replaceExisting?: boolean } = {}
+): Promise<CalendarSyncSummary> {
+  const { replaceExisting = true } = options;
   const { target, fallback } = await ensureGdouCalendarTarget();
-  const validExams = exams.filter((e) => Boolean(e.startIso));
-  const skippedPast = exams.length - validExams.length;
-
-  if (validExams.length === 0) {
-    return {
-      calendarId: target.calendarId,
-      calendarTitle: target.calendarTitle,
-      isDedicated: target.isDedicated,
-      eventsCreated: 0,
-      eventsUpdated: 0,
-      eventsReplaced: 0,
-      eventsRemoved: 0,
-      skippedPast,
-      skippedUnparsed: 0,
-      failed: 0,
-    };
-  }
-
   const alarms = buildReminderAlarms([-24 * 60, -60]);
-  const desired: DesiredCalendarEvent[] = validExams.map((exam) => {
-    const startDate = parseExamIsoLocal(exam.startIso!);
-    const endDate = exam.endIso
-      ? parseExamIsoLocal(exam.endIso)
-      : new Date(startDate.getTime() + 2 * 60 * 60 * 1000);
+
+  const desired: DesiredCalendarEvent[] = [];
+  const timestamps: number[] = [];
+  let skippedUnparsed = 0;
+
+  for (const exam of exams) {
+    if (!exam.startIso) {
+      skippedUnparsed++;
+      continue;
+    }
+    const startDate = parseExamIsoShanghai(exam.startIso);
+    if (!startDate || !Number.isFinite(startDate.getTime())) {
+      skippedUnparsed++;
+      continue;
+    }
+    const parsedEnd = exam.endIso ? parseExamIsoShanghai(exam.endIso) : null;
+    const endDate =
+      parsedEnd && Number.isFinite(parsedEnd.getTime()) && parsedEnd.getTime() > startDate.getTime()
+        ? parsedEnd
+        : new Date(startDate.getTime() + 2 * 60 * 60 * 1000);
     const seatTag = exam.seatNumber ? ` · 座位 ${exam.seatNumber}` : '';
     const tag = `${EXAM_TAG_PREFIX}${exam.id}]`;
 
-    return {
+    timestamps.push(startDate.getTime(), endDate.getTime());
+    desired.push({
       tag,
       details: {
         title: `【${exam.examType || '考试'}】${exam.courseName}`,
@@ -834,12 +858,30 @@ export async function syncExamsToCalendar(exams: ExamItem[]): Promise<CalendarSy
         timeZone: 'Asia/Shanghai',
         alarms,
       },
-    };
-  });
+    });
+  }
 
-  const timestamps = validExams.map((e) => parseExamIsoLocal(e.startIso!).getTime());
-  const windowStart = new Date(Math.min(...timestamps) - 14 * 24 * 3600 * 1000);
-  const windowEnd = new Date(Math.max(...timestamps) + 14 * 24 * 3600 * 1000);
+  const finiteTimestamps = timestamps.filter((ts) => Number.isFinite(ts));
+  if (desired.length === 0 || finiteTimestamps.length === 0) {
+    return {
+      calendarId: target.calendarId,
+      calendarTitle: target.calendarTitle,
+      isDedicated: target.isDedicated,
+      eventsCreated: 0,
+      eventsUpdated: 0,
+      eventsReplaced: 0,
+      eventsRemoved: 0,
+      skippedPast: 0,
+      skippedUnparsed,
+      failed: 0,
+    };
+  }
+
+  const nowMs = Date.now();
+  const minTs = Math.min(...finiteTimestamps, nowMs);
+  const maxTs = Math.max(...finiteTimestamps, nowMs);
+  const windowStart = new Date(minTs - 90 * 24 * 3600 * 1000);
+  const windowEnd = new Date(maxTs + 90 * 24 * 3600 * 1000);
   const examTags = new Set(desired.map((d) => d.tag));
 
   const result = await upsertTaggedEvents({
@@ -848,8 +890,8 @@ export async function syncExamsToCalendar(exams: ExamItem[]): Promise<CalendarSy
     desired,
     windowStart,
     windowEnd,
-    scopeMatcher: (tag) => examTags.has(tag),
-    deleteObsolete: false,
+    scopeMatcher: (tag) => (replaceExisting ? tag.startsWith(EXAM_TAG_PREFIX) : examTags.has(tag)),
+    deleteObsolete: replaceExisting,
   });
 
   if (desired.length > 0 && result.eventsCreated === 0 && result.eventsUpdated === 0) {
@@ -868,8 +910,8 @@ export async function syncExamsToCalendar(exams: ExamItem[]): Promise<CalendarSy
     eventsUpdated: result.eventsUpdated,
     eventsReplaced: result.eventsUpdated + result.eventsRemoved,
     eventsRemoved: result.eventsRemoved,
-    skippedPast,
-    skippedUnparsed: 0,
+    skippedPast: 0,
+    skippedUnparsed,
     failed: result.failed,
     firstError: result.firstError,
   };

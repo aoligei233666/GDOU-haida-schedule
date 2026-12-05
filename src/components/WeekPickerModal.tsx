@@ -122,7 +122,9 @@ export const WeekPickerModal: React.FC<Props> = ({
             {/* 1..totalWeeks jump grid */}
             <View style={styles.section}>
               <View style={styles.weekHeaderRow}>
-                <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
+                <Text
+                  style={[styles.sectionTitle, { color: colors.textSecondary, flex: 1, marginBottom: 0 }]}
+                >
                   点击直达任意教学周（也可在课表区域左右滑动切周）
                 </Text>
                 {selectedWeek !== currentWeek && (
@@ -278,12 +280,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 8,
   },
   backTodayBtn: {
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 4,
+    flexShrink: 0,
   },
   backTodayText: {
     fontSize: 11.5,
@@ -292,19 +296,20 @@ const styles = StyleSheet.create({
   weekGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 6,
   },
   weekCell: {
-    width: '18%',
-    minWidth: 54,
+    width: '18.3%',
+    minWidth: 0,
     paddingVertical: 9,
+    paddingHorizontal: 2,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   weekNum: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
   },
   weekCurTag: {

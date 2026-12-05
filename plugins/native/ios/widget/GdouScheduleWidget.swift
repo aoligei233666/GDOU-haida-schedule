@@ -288,14 +288,14 @@ enum GdouWidgetGroupDiscovery {
 
   static func readMobileProvisionPlist(at url: URL) -> [String: Any]? {
     guard let data = try? Data(contentsOf: url),
-          let raw = String(data: data, encoding: .isoLatin1),
-          let startRange = raw.range(of: "<?xml"),
-          let endRange = raw.range(of: "</plist>") else {
+          let startToken = "<?xml".data(using: .utf8),
+          let endToken = "</plist>".data(using: .utf8),
+          let startRange = data.range(of: startToken),
+          let endRange = data.range(of: endToken, in: startRange.lowerBound..<data.endIndex) else {
       return nil
     }
-    let plistText = String(raw[startRange.lowerBound..<endRange.upperBound])
-    guard let plistData = plistText.data(using: .utf8),
-          let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
+    let plistData = data.subdata(in: startRange.lowerBound..<endRange.upperBound)
+    guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
       return nil
     }
     return plist
@@ -372,37 +372,66 @@ enum GdouWidgetKeychainStore {
     return prefix.isEmpty || prefix.contains("*") ? nil : prefix
   }
 
+  private final class PrefixCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolved = false
+    private var value: String?
+
+    func getOrCompute(_ compute: () -> String?) -> String? {
+      lock.lock()
+      if resolved {
+        let out = value
+        lock.unlock()
+        return out
+      }
+      lock.unlock()
+      let computed = compute()
+      lock.lock()
+      if !resolved {
+        value = computed
+        resolved = true
+      }
+      let out = value
+      lock.unlock()
+      return out
+    }
+  }
+
+  private static let runtimePrefixCache = PrefixCache()
+
   private static func discoverRuntimeTeamPrefix() -> String? {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: probeService,
-      kSecAttrAccount as String: probeAccount,
-      kSecAttrSynchronizable as String: false,
-      kSecReturnAttributes as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    var item: CFTypeRef?
-    var status = SecItemCopyMatching(query as CFDictionary, &item)
-    if status == errSecItemNotFound {
-      let addQuery: [String: Any] = [
+    return runtimePrefixCache.getOrCompute {
+      let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: probeService,
         kSecAttrAccount as String: probeAccount,
-        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         kSecAttrSynchronizable as String: false,
-        kSecValueData as String: Data("1".utf8),
+        kSecReturnAttributes as String: true,
+        kSecMatchLimit as String: kSecMatchLimitOne,
       ]
-      let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-      if addStatus == errSecSuccess || addStatus == errSecDuplicateItem {
-        status = SecItemCopyMatching(query as CFDictionary, &item)
+      var item: CFTypeRef?
+      var status = SecItemCopyMatching(query as CFDictionary, &item)
+      if status == errSecItemNotFound {
+        let addQuery: [String: Any] = [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: probeService,
+          kSecAttrAccount as String: probeAccount,
+          kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+          kSecAttrSynchronizable as String: false,
+          kSecValueData as String: Data("1".utf8),
+        ]
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        if addStatus == errSecSuccess || addStatus == errSecDuplicateItem {
+          status = SecItemCopyMatching(query as CFDictionary, &item)
+        }
       }
+      if status == errSecSuccess,
+         let dict = item as? [String: Any],
+         let accessGroup = dict[kSecAttrAccessGroup as String] as? String {
+        return extractTeamPrefix(from: accessGroup)
+      }
+      return nil
     }
-    if status == errSecSuccess,
-       let dict = item as? [String: Any],
-       let accessGroup = dict[kSecAttrAccessGroup as String] as? String {
-      return extractTeamPrefix(from: accessGroup)
-    }
-    return nil
   }
 
   private static func candidateAccessGroups() -> [String] {
@@ -850,16 +879,28 @@ struct GdouScheduleProvider: TimelineProvider {
     let startOfToday = cal.startOfDay(for: now)
 
     var dates: [Date] = [now]
+    var hasActiveOrUpcomingToday = false
     if let p = payload {
-      let comps = cal.dateComponents([.year, .month, .day], from: now)
+      let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: now)
       let todayStr = String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
+      let nowMin = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
       let todaySnap = p.upcomingDays?.first(where: { $0.dateStr == todayStr })
       let todayRows = todaySnap?.items ?? ((p.dateStr == nil || p.dateStr == todayStr) ? (p.todayItems ?? []) : [])
       for row in todayRows {
+        if row.resolvedEndMin > nowMin {
+          hasActiveOrUpcomingToday = true
+        }
         for boundaryMin in [row.resolvedStartMin, row.resolvedEndMin] where boundaryMin > 0 {
           if let boundaryDate = cal.date(byAdding: .minute, value: boundaryMin, to: startOfToday),
              boundaryDate > now.addingTimeInterval(30) {
             dates.append(boundaryDate)
+          }
+        }
+      }
+      if hasActiveOrUpcomingToday {
+        for stepMin in stride(from: 5, through: 55, by: 5) {
+          if let stepDate = cal.date(byAdding: .minute, value: stepMin, to: now) {
+            dates.append(stepDate)
           }
         }
       }
@@ -869,15 +910,15 @@ struct GdouScheduleProvider: TimelineProvider {
       }
     }
 
-    let sortedUnique = Array(Set(dates)).sorted().prefix(10)
+    let sortedUnique = Array(Set(dates)).sorted().prefix(20)
     let entries = sortedUnique.map { GdouScheduleEntry(date: $0, payload: payload, isPlaceholder: false) }
-    let next20Min = cal.date(byAdding: .minute, value: 20, to: now) ?? now.addingTimeInterval(1200)
+    let next30Min = cal.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
     let nextMidnight = cal.nextDate(
       after: now,
       matching: DateComponents(hour: 0, minute: 2),
       matchingPolicy: .nextTime
     )
-    let refreshDate = min(next20Min, nextMidnight ?? next20Min)
+    let refreshDate = min(next30Min, nextMidnight ?? next30Min)
     completion(Timeline(entries: entries.isEmpty ? [GdouScheduleEntry(date: now, payload: payload, isPlaceholder: false)] : entries, policy: .after(refreshDate)))
   }
 }
@@ -949,14 +990,27 @@ struct GdouScheduleWidgetEntryView: View {
           Text(resolved.hasSyncedData ? "海大 第\(resolved.week)周 \(resolved.weekdayLabel)" : "海大课表")
             .font(.caption2).bold()
             .lineLimit(1)
+            .widgetAccentable()
           Text(resolved.headline)
             .font(.caption).bold()
             .lineLimit(1)
           if let firstRow = resolved.displayRows.first, resolved.rowsBanner != nil {
-            Text("\(firstRow.startTimeText) \(firstRow.name) @\(firstRow.location)")
-              .font(.caption2)
-              .foregroundColor(.secondary)
-              .lineLimit(1)
+            HStack(spacing: 4) {
+              Text(firstRow.startTimeText)
+                .font(.caption2).bold()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+              Text(firstRow.name)
+                .font(.caption2)
+                .lineLimit(1)
+                .layoutPriority(1)
+              if !firstRow.location.isEmpty {
+                Text("@\(firstRow.location)")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                  .lineLimit(1)
+              }
+            }
           } else {
             Text(resolved.activeRoom.isEmpty ? resolved.subline : "@\(resolved.activeRoom)")
               .font(.caption2)
@@ -976,15 +1030,19 @@ struct GdouScheduleWidgetEntryView: View {
               .font(.caption2).bold()
               .foregroundColor(accentColor)
               .lineLimit(1)
+              .widgetAccentable()
             Spacer(minLength: 4)
             if let badge = resolved.overrideBadge, !badge.isEmpty {
               Text(badge)
                 .font(.system(size: 9, weight: .bold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(isFullColor ? Color.orange.opacity(0.9) : Color.primary.opacity(0.15))
                 .foregroundColor(isFullColor ? .white : .primary)
                 .cornerRadius(4)
+                .widgetAccentable()
             }
           }
 
@@ -1010,6 +1068,7 @@ struct GdouScheduleWidgetEntryView: View {
                 .font(.system(size: 10, weight: .bold))
                 .foregroundColor(accentColor)
                 .lineLimit(1)
+                .widgetAccentable()
             }
 
             if resolved.displayRows.isEmpty {
@@ -1030,13 +1089,18 @@ struct GdouScheduleWidgetEntryView: View {
                   Circle()
                     .fill(statusDotColor(row.status, isFullColor: isFullColor))
                     .frame(width: 5, height: 5)
+                    .widgetAccentable()
                   Text(row.time)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundColor(accentColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .widgetAccentable()
                   Text(row.name)
                     .font(.caption2).bold()
                     .foregroundColor(primaryColor)
                     .lineLimit(1)
+                    .layoutPriority(1)
                   Spacer(minLength: 4)
                   Text(row.location)
                     .font(.caption2)
@@ -1052,11 +1116,14 @@ struct GdouScheduleWidgetEntryView: View {
                 HStack(spacing: 6) {
                   Text("近期考试")
                     .font(.system(size: 10, weight: .bold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(isFullColor ? Color.white.opacity(0.18) : Color.primary.opacity(0.12))
                     .foregroundColor(primaryColor)
                     .cornerRadius(5)
+                    .widgetAccentable()
                   Text("\(resolved.nextExamTitle) · \(resolved.nextExamCountdown)")
                     .font(.caption2).bold()
                     .foregroundColor(accentColor)
@@ -1081,6 +1148,7 @@ struct GdouScheduleWidgetEntryView: View {
                     .font(.caption2).bold()
                     .foregroundColor(accentColor)
                     .lineLimit(1)
+                    .widgetAccentable()
                 }
               }
             } else if resolved.displayRows.count >= 2 {
@@ -1099,6 +1167,7 @@ struct GdouScheduleWidgetEntryView: View {
                     .font(.caption2)
                     .foregroundColor(accentColor)
                     .lineLimit(1)
+                    .widgetAccentable()
                 }
               }
             } else if !resolved.activeRoom.isEmpty {
@@ -1107,12 +1176,14 @@ struct GdouScheduleWidgetEntryView: View {
                 .font(.caption).bold()
                 .foregroundColor(accentColor)
                 .lineLimit(1)
+                .widgetAccentable()
             } else if !resolved.nextExamTitle.isEmpty && !resolved.nextExamCountdown.isEmpty {
               Spacer(minLength: 2)
               Text("考: \(resolved.nextExamTitle) (\(resolved.nextExamCountdown))")
                 .font(.caption2)
                 .foregroundColor(accentColor)
                 .lineLimit(1)
+                .widgetAccentable()
             }
           }
 
@@ -1121,6 +1192,7 @@ struct GdouScheduleWidgetEntryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       }
     }
+    .dynamicTypeSize(...DynamicTypeSize.large)
     .gdouWidgetContainerBackground(family: family)
     .widgetURL(URL(string: "gdouschedule://schedule"))
   }
@@ -1140,43 +1212,99 @@ struct GdouScheduleHomeWidget: Widget {
 }
 
 #if canImport(ActivityKit)
+struct GdouLiveActivityLockScreenView: View {
+  let state: GdouScheduleActivityAttributes.ContentState
+  @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack {
+        Text("海大课表 · \(state.weekLabel)")
+          .font(.caption2).bold()
+          .foregroundColor(isLuminanceReduced ? .white.opacity(0.75) : Color(red: 0.49, green: 0.85, blue: 1.0))
+          .lineLimit(1)
+        Spacer(minLength: 6)
+        if !state.timeSpan.isEmpty {
+          Text(state.timeSpan)
+            .font(.caption2).bold()
+            .foregroundColor(.white.opacity(isLuminanceReduced ? 0.65 : 0.88))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+      }
+      Text(state.headline)
+        .font(.headline)
+        .foregroundColor(.white.opacity(isLuminanceReduced ? 0.85 : 1.0))
+        .lineLimit(1)
+      Text(state.subline)
+        .font(.caption)
+        .foregroundColor(.white.opacity(isLuminanceReduced ? 0.65 : 0.84))
+        .lineLimit(1)
+    }
+    .padding(14)
+    .dynamicTypeSize(...DynamicTypeSize.large)
+    .widgetURL(URL(string: "gdouschedule://schedule"))
+  }
+}
+
 struct GdouScheduleLiveActivityWidget: Widget {
+  private static func compactLeadingLabel(for state: String) -> String {
+    switch state {
+    case "ongoing":
+      return "上课"
+    case "upcoming":
+      return "下节"
+    case "done":
+      return "已完"
+    case "holiday":
+      return "放假"
+    default:
+      return "课表"
+    }
+  }
+
+  private static func compactTrailingText(room: String, timeSpan: String) -> String {
+    let trimmedRoom = room.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedRoom.isEmpty {
+      var short = trimmedRoom
+      for prefix in ["湖光校区", "阳江校区", "海滨校区", "霞山校区", "主教学楼", "教学楼"] {
+        if short.hasPrefix(prefix), short.count > prefix.count {
+          let rest = String(short.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: " -·"))
+          if !rest.isEmpty {
+            short = prefix == "主教学楼" ? "主楼\(rest)" : rest
+          }
+        }
+      }
+      short = short.replacingOccurrences(of: "楼", with: "")
+      return short.isEmpty ? trimmedRoom : short
+    }
+    if let dash = timeSpan.firstIndex(of: "-") {
+      return String(timeSpan[..<dash]).trimmingCharacters(in: .whitespaces)
+    }
+    return timeSpan.isEmpty ? "无课" : timeSpan
+  }
+
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: GdouScheduleActivityAttributes.self) { context in
       // Lock Screen / Banner Live Activity
-      VStack(alignment: .leading, spacing: 5) {
-        HStack {
-          Text("海大课表 · \(context.state.weekLabel)")
-            .font(.caption2).bold()
-            .foregroundColor(.blue)
-          Spacer()
-          if !context.state.timeSpan.isEmpty {
-            Text(context.state.timeSpan)
-              .font(.caption2).bold()
-              .foregroundColor(.secondary)
-          }
-        }
-        Text(context.state.headline)
-          .font(.headline)
-          .lineLimit(1)
-        Text(context.state.subline)
-          .font(.caption)
-          .foregroundColor(.secondary)
-          .lineLimit(1)
-      }
-      .padding(14)
-      .widgetURL(URL(string: "gdouschedule://schedule"))
+      GdouLiveActivityLockScreenView(state: context.state)
+        .activityBackgroundTint(Color(red: 0.02, green: 0.16, blue: 0.34).opacity(0.92))
+        .activitySystemActionForegroundColor(.white)
     } dynamicIsland: { context in
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           Text(context.state.weekLabel)
             .font(.caption2).bold()
             .foregroundColor(.cyan)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
         }
         DynamicIslandExpandedRegion(.trailing) {
           Text(context.state.timeSpan)
             .font(.caption2).bold()
             .foregroundColor(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
         }
         DynamicIslandExpandedRegion(.bottom) {
           VStack(alignment: .leading, spacing: 3) {
@@ -1191,17 +1319,21 @@ struct GdouScheduleLiveActivityWidget: Widget {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
       } compactLeading: {
-        Text(context.state.state == "ongoing" ? "上课" : "下节")
+        Text(Self.compactLeadingLabel(for: context.state.state))
           .font(.caption2).bold()
-          .foregroundColor(.cyan)
+          .foregroundColor(context.state.state == "ongoing" ? Color(red: 0.29, green: 0.94, blue: 0.62) : .cyan)
+          .lineLimit(1)
       } compactTrailing: {
-        Text(context.state.room.isEmpty ? context.state.timeSpan : context.state.room)
+        Text(Self.compactTrailingText(room: context.state.room, timeSpan: context.state.timeSpan))
           .font(.caption2).bold()
           .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .frame(maxWidth: 64, alignment: .trailing)
       } minimal: {
         Image(systemName: "book.fill")
           .foregroundColor(.cyan)
       }
+      .widgetURL(URL(string: "gdouschedule://schedule"))
     }
   }
 }

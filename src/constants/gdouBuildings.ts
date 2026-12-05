@@ -29,7 +29,7 @@ export const GDOU_BUILDINGS: readonly GdouBuildingInfo[] = [
     name: '主楼（教学主楼）',
     campus: '湖光校区',
     zone: '中轴线核心区',
-    keywords: ['主楼', '教学主楼', 'ZL'],
+    keywords: ['主教学楼', '教学主楼', '主楼', 'ZL'],
     floorHint: '分东/中/西区与多层公共大教室，注意核对“主楼多功能厅/多媒体教室”编号',
     walkTip: '位于湖光校区正门中轴线，距图书馆步行约 4 分钟，距第三/第四饭堂约 6-8 分钟',
   },
@@ -134,6 +134,21 @@ export const GDOU_BUILDINGS: readonly GdouBuildingInfo[] = [
   },
 ];
 
+function isNumericRoomPrefix(kw: string): boolean {
+  return /^\d+$/.test(kw);
+}
+
+function campusMatches(buildingCampus: string, campusHint: string): boolean {
+  if (!campusHint) return false;
+  const cleanHint = campusHint.replace(/校区$/, '').trim();
+  const cleanBuilding = buildingCampus.replace(/校区$/, '').trim();
+  return (
+    buildingCampus.includes(campusHint) ||
+    campusHint.includes(buildingCampus) ||
+    (Boolean(cleanHint) && cleanBuilding.includes(cleanHint))
+  );
+}
+
 export function lookupGdouBuildingGuide(
   locationText?: string | null,
   campusHint?: string | null
@@ -142,19 +157,66 @@ export function lookupGdouBuildingGuide(
   const campus = String(campusHint ?? '').trim();
   if (!loc && !campus) return null;
 
-  const combined = `${campus} ${loc}`.toUpperCase();
-  // First pass: exact Chinese building name or explicit keyword match on location
+  const locUpper = loc.toUpperCase();
+  const combinedUpper = `${campus} ${loc}`.toUpperCase();
+
+  // Pass 1: Explicit campus match + specific non-numeric building keyword in location (prefer longest keyword)
+  if (campus) {
+    let bestCampusMatch: { building: GdouBuildingInfo; score: number } | null = null;
+    for (const b of GDOU_BUILDINGS) {
+      if (!campusMatches(b.campus, campus)) continue;
+      for (const kw of b.keywords) {
+        if (isNumericRoomPrefix(kw)) continue;
+        if (locUpper.includes(kw.toUpperCase())) {
+          const score = kw.length;
+          if (!bestCampusMatch || score > bestCampusMatch.score) {
+            bestCampusMatch = { building: b, score };
+          }
+        }
+      }
+    }
+    if (bestCampusMatch) return bestCampusMatch.building;
+  }
+
+  // Pass 2: Specific non-numeric building keyword match on location across all campuses (prefer longest keyword)
+  let bestNamedMatch: { building: GdouBuildingInfo; score: number } | null = null;
   for (const b of GDOU_BUILDINGS) {
     for (const kw of b.keywords) {
-      if (loc.toUpperCase().includes(kw.toUpperCase())) {
-        return b;
+      if (isNumericRoomPrefix(kw)) continue;
+      if (locUpper.includes(kw.toUpperCase())) {
+        const campusBonus = campus && campusMatches(b.campus, campus) ? 100 : 0;
+        const score = campusBonus + kw.length;
+        if (!bestNamedMatch || score > bestNamedMatch.score) {
+          bestNamedMatch = { building: b, score };
+        }
       }
     }
   }
-  // Second pass: campus + location match
-  for (const b of GDOU_BUILDINGS) {
-    if (campus && b.campus.includes(campus) && b.keywords.some((kw) => combined.includes(kw.toUpperCase()))) {
-      return b;
+  if (bestNamedMatch) return bestNamedMatch.building;
+
+  // Pass 3: Bare numeric room prefixes (e.g. "030"/"040"/"050" for Huguang 钟海楼)
+  // ONLY when neither campus nor location indicates Yangjiang/Haibin/Xiashan
+  const isNonHuguangCampus = /阳江|海滨|霞山/.test(campus) || /阳江|海滨|霞山/.test(loc);
+  if (!isNonHuguangCampus) {
+    for (const b of GDOU_BUILDINGS) {
+      for (const kw of b.keywords) {
+        if (!isNumericRoomPrefix(kw)) continue;
+        if (locUpper.includes(kw.toUpperCase())) {
+          return b;
+        }
+      }
+    }
+  }
+
+  // Pass 4: Campus + combined text fallback (non-numeric keywords only)
+  if (campus) {
+    for (const b of GDOU_BUILDINGS) {
+      if (
+        campusMatches(b.campus, campus) &&
+        b.keywords.some((kw) => !isNumericRoomPrefix(kw) && combinedUpper.includes(kw.toUpperCase()))
+      ) {
+        return b;
+      }
     }
   }
   return null;

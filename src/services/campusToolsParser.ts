@@ -7,8 +7,44 @@ import {
   GradeItem,
   GraduationAuditReport,
 } from '../types/models';
-import { computeGpaSummary } from './gradeParser';
+import { computeGpaSummary, deduplicateBestAttempts } from './gradeParser';
 import { parseDayOfWeek, parseSectionRange, parseWeekExpression } from './scheduleParser';
+
+function firstNonEmpty(...vals: Array<unknown>): string {
+  for (const v of vals) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s.length > 0) return s;
+  }
+  return '';
+}
+
+function extractWeekBracketContent(text: string): string {
+  const openToClose: Record<string, string> = { '{': '}', '(': ')', '（': '）' };
+  const closeChars = new Set(['}', ')', '）']);
+  let startIdx = -1;
+  for (let idx = 0; idx < text.length; idx++) {
+    if (openToClose[text[idx]]) {
+      startIdx = idx;
+      break;
+    }
+  }
+  if (startIdx === -1) return '';
+  let depth = 0;
+  for (let idx = startIdx; idx < text.length; idx++) {
+    const ch = text[idx];
+    if (openToClose[ch]) {
+      depth++;
+    } else if (closeChars.has(ch)) {
+      depth--;
+      if (depth === 0) {
+        return text.slice(startIdx + 1, idx).trim();
+      }
+    }
+  }
+  const rest = text.slice(startIdx + 1).trim();
+  return rest.replace(/[})）]$/, '').trim();
+}
 
 export const OFFICIAL_CURRICULUM_SOURCE_LABEL =
   '数据来源：广东海洋大学正方教务「学业情况 / 培养方案」官方同步';
@@ -106,16 +142,16 @@ export function parseZfEmptyClassroomsResponse(raw: unknown): EmptyClassroomItem
   for (let i = 0; i < list.length; i++) {
     const r = list[i];
     if (!r || typeof r !== 'object') continue;
-    const roomName = String(r.cdmc ?? r.cdbh ?? '').trim();
+    const roomName = firstNonEmpty(r.cdmc, r.cdbh);
     if (!roomName) continue;
-    const roomCode = String(r.cdbh ?? r.cd_id ?? roomName).trim();
+    const roomCode = firstNonEmpty(r.cdbh, r.cd_id, roomName);
     if (seen.has(roomCode)) continue;
     seen.add(roomCode);
 
-    const seatsNum = parseInt(String(r.zws ?? '0'), 10);
-    const examSeatsNum = parseInt(String(r.kszws1 ?? ''), 10);
+    const seatsNum = parseInt(firstNonEmpty(r.zws) || '0', 10);
+    const examSeatsNum = parseInt(firstNonEmpty(r.kszws1), 10);
     const building =
-      String(r.jxlmc ?? r.lh ?? '').trim() ||
+      firstNonEmpty(r.jxlmc, r.lh) ||
       (roomName.match(/^([\u4e00-\u9fa5A-Za-z]+)/)?.[1] ?? '教学楼');
 
     out.push({
@@ -123,11 +159,11 @@ export function parseZfEmptyClassroomsResponse(raw: unknown): EmptyClassroomItem
       roomName,
       roomCode,
       building,
-      campus: String(r.xqmc ?? '').trim() || '湖光校区',
-      roomType: String(r.cdlbmc ?? '').trim() || '普通教室',
+      campus: firstNonEmpty(r.xqmc) || '未标注校区',
+      roomType: firstNonEmpty(r.cdlbmc) || '普通教室',
       seats: Number.isFinite(seatsNum) && seatsNum >= 0 ? seatsNum : 0,
       examSeats: Number.isFinite(examSeatsNum) && examSeatsNum > 0 ? examSeatsNum : undefined,
-      floor: r.lch !== undefined && String(r.lch).trim() ? String(r.lch).trim() : undefined,
+      floor: firstNonEmpty(r.lch) || undefined,
     });
   }
 
@@ -188,38 +224,47 @@ export function parseZfGraduationAuditResponse(
     for (let i = 0; i < list.length; i++) {
       const rec = list[i] as Record<string, unknown>;
       if (!rec || typeof rec !== 'object') continue;
-      const name = String(
-        rec.xfyqmc ?? rec.kcxzmc ?? rec.kclbmc ?? rec.mc ?? rec.title ?? rec.name ?? ''
-      ).trim();
+      const name = firstNonEmpty(rec.xfyqmc, rec.kcxzmc, rec.kclbmc, rec.mc, rec.title, rec.name);
       if (!name) continue;
-      if (!programTitle && rec.zymc) {
-        programTitle = String(rec.zymc).trim();
+      if (!programTitle) {
+        const zymc = firstNonEmpty(rec.zymc);
+        if (zymc) programTitle = zymc;
       }
       const req = parseNumOrNull(
-        rec.yqzdxf ?? rec.xfyq ?? rec.yqxf ?? rec.zxf ?? rec.requiredCredits
+        firstNonEmpty(rec.yqzdxf, rec.xfyq, rec.yqxf, rec.zxf, rec.requiredCredits)
       );
       const earned = parseNumOrZero(
-        rec.yhxf ?? rec.yxxf ?? rec.hdxf ?? rec.yx ?? rec.earnedCredits
+        firstNonEmpty(rec.yhxf, rec.yxxf, rec.hdxf, rec.yx, rec.earnedCredits)
       );
       const inProg = parseNumOrZero(
-        rec.zxxf ?? rec.xzzxf ?? rec.inProgressCredits
+        firstNonEmpty(rec.zxxf, rec.xzzxf, rec.inProgressCredits)
       );
-      const remExplicit = parseNumOrNull(rec.hcyqxf ?? rec.sxxf ?? rec.qxf ?? rec.remainingCredits);
+      const remExplicit = parseNumOrNull(
+        firstNonEmpty(rec.hcyqxf, rec.sxxf, rec.qxf, rec.remainingCredits)
+      );
       const rem =
         remExplicit !== null
           ? Math.max(0, remExplicit)
           : req !== null
             ? Math.max(0, Math.round((req - earned) * 100) / 100)
             : null;
-      const completedCourses = Math.max(0, parseInt(String(rec.ytgms ?? rec.tgms ?? '0'), 10) || 0);
-      const failedCourses = Math.max(0, parseInt(String(rec.wtgms ?? rec.gkms ?? '0'), 10) || 0);
+      const completedCourses = Math.max(
+        0,
+        parseInt(firstNonEmpty(rec.ytgms, rec.tgms) || '0', 10) || 0
+      );
+      const failedCourses = Math.max(
+        0,
+        parseInt(firstNonEmpty(rec.wtgms, rec.gkms) || '0', 10) || 0
+      );
       const statusText =
-        String(rec.sfwc ?? rec.zt ?? '').trim() ||
+        firstNonEmpty(rec.sfwc, rec.zt) ||
         (req !== null ? (earned >= req ? '已修满' : earned + inProg >= req ? '在修可达标' : '未修满') : undefined);
 
       // Detect total/root summary row vs category row
       if (/总学分|培养方案总要求|毕业总学分|计划总学分/.test(name)) {
-        if (req !== null) totalRequired = req;
+        if (req !== null && (totalRequired === null || req > totalRequired)) {
+          totalRequired = req;
+        }
         if (earned > totalEarned) totalEarned = earned;
         if (inProg > totalInProgress) totalInProgress = inProg;
         continue;
@@ -228,7 +273,7 @@ export function parseZfGraduationAuditResponse(
       pushModule({
         id: `mod-${i}-${name}`,
         name,
-        parentName: String(rec.fxfyqmc ?? rec.parentName ?? '').trim() || undefined,
+        parentName: firstNonEmpty(rec.fxfyqmc, rec.parentName) || undefined,
         requiredCredits: req,
         earnedCredits: earned,
         inProgressCredits: inProg,
@@ -331,10 +376,11 @@ export function buildLocalEstimatedGraduationAudit(
   grades: GradeItem[],
   syncedAtIso: string = new Date().toISOString()
 ): GraduationAuditReport {
+  const effectiveGrades = deduplicateBestAttempts(grades);
   const summary = computeGpaSummary(grades);
   const failedByCat = new Map<string, number>();
   const passedByCat = new Map<string, number>();
-  for (const g of grades) {
+  for (const g of effectiveGrades) {
     const cat = g.courseCategory || '普通课程';
     if (g.passed) {
       passedByCat.set(cat, (passedByCat.get(cat) ?? 0) + 1);
@@ -413,18 +459,18 @@ export function parseZfCampusCourseSearchResponse(raw: unknown): CourseItem[] {
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
     if (!item || typeof item !== 'object') continue;
-    const name = String(item.kcmc ?? '').trim();
+    const name = firstNonEmpty(item.kcmc);
     if (!name) continue;
-    const code = String(item.kch ?? item.kch_id ?? '').trim();
-    const teacher = String(item.jsxm ?? item.xm ?? '待定教师').trim();
-    const campus = String(item.xqmc ?? '').trim() || '湖光校区';
-    const credit = String(item.xf ?? '').trim();
-    const classGroup = String(item.jxbmc ?? item.bjmc ?? item.skbj ?? '').trim();
+    const code = firstNonEmpty(item.kch, item.kch_id);
+    const teacher = firstNonEmpty(item.jsxm, item.xm) || '待定教师';
+    const campus = firstNonEmpty(item.xqmc);
+    const credit = firstNonEmpty(item.xf);
+    const classGroup = firstNonEmpty(item.jxbmc, item.bjmc, item.skbj);
 
     // Case 1: Combined `sksj` string (e.g. "星期一第1-2节{1-16周};星期三第5-6节{2-16周(双)}")
-    const rawSksj = String(item.sksj ?? '').trim();
-    const rawJxdd = String(item.jxdd ?? item.cdmc ?? '').trim();
-    if (rawSksj && !item.xqj) {
+    const rawSksj = firstNonEmpty(item.sksj);
+    const rawJxdd = firstNonEmpty(item.jxdd, item.cdmc);
+    if (rawSksj && !firstNonEmpty(item.xqj)) {
       const timeSegs = rawSksj
         .replace(/<br\s*\/?>/gi, ';')
         .split(/[;；\n]+/)
@@ -437,12 +483,14 @@ export function parseZfCampusCourseSearchResponse(raw: unknown): CourseItem[] {
         .filter(Boolean);
 
       timeSegs.forEach((seg, segIdx) => {
-        const segMatch = seg.match(
-          /(星期[一二三四五六日天]|周[一二三四五六日天])[^0-9]*(\d+(?:[-~至]\d+)?)节?\s*(?:\{([^}]+)\}|（([^）]+)）|\(([^)]+)\))/
+        const headMatch = seg.match(
+          /(星期[一二三四五六日天]|周[一二三四五六日天])[^0-9]*(\d+(?:\s*[-~至,，、]\s*\d+)*)节?/
         );
-        const dow = segMatch ? parseDayOfWeek(segMatch[1]) : parseDayOfWeek(seg.slice(0, 3));
-        const secRange = segMatch ? parseSectionRange(segMatch[2]) : parseSectionRange(seg);
-        const weekText = (segMatch?.[3] || segMatch?.[4] || segMatch?.[5] || '').trim();
+        const dow = headMatch ? parseDayOfWeek(headMatch[1]) : parseDayOfWeek(seg.slice(0, 3));
+        const secToken = headMatch ? headMatch[2].replace(/[，、]/g, ',') : seg;
+        const secRange = parseSectionRange(secToken);
+        const afterHead = headMatch ? seg.slice((headMatch.index ?? 0) + headMatch[0].length) : seg;
+        const weekText = extractWeekBracketContent(afterHead);
         const weeks = parseWeekExpression(weekText);
         const location = roomSegs[segIdx] || roomSegs[0] || '待定教室';
 
@@ -475,9 +523,9 @@ export function parseZfCampusCourseSearchResponse(raw: unknown): CourseItem[] {
     }
 
     // Case 2: Discrete `xqj`, `jcs`/`jc`, `zcd` fields (standard kbList format)
-    const dow = parseDayOfWeek(item.xqj ?? item.xqjmc);
+    const dow = parseDayOfWeek(firstNonEmpty(item.xqj, item.xqjmc));
     const secRange = parseSectionRange(item.jc, item.jcs, item.jcor);
-    const weekText = String(item.zcd ?? '').trim();
+    const weekText = firstNonEmpty(item.zcd);
     const weeks = parseWeekExpression(weekText);
     const location = rawJxdd || '待定教室';
     if (!dow || !secRange || weeks.length === 0) continue;

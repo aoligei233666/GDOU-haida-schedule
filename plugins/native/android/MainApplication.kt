@@ -80,7 +80,7 @@ internal class GdouEphemeralCookieJar(
   }
 
   private fun purgeWebViewStorage() {
-    mainHandler.post {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
       try {
         val cm = CookieManager.getInstance()
         cm.removeAllCookies {
@@ -99,6 +99,44 @@ internal class GdouEphemeralCookieJar(
       } catch (err: Throwable) {
         Log.w("GdouHttp", "WebView WebStorage purge skipped/failed: ${err.message}")
       }
+      return
+    }
+
+    val latch = CountDownLatch(1)
+    mainHandler.post {
+      var waitingCallback = false
+      try {
+        val cm = CookieManager.getInstance()
+        waitingCallback = true
+        cm.removeAllCookies {
+          try {
+            cm.flush()
+          } catch (flushErr: Throwable) {
+            Log.w("GdouHttp", "WebView CookieManager flush callback failed: ${flushErr.message}")
+          } finally {
+            latch.countDown()
+          }
+        }
+        cm.flush()
+      } catch (err: Throwable) {
+        Log.w("GdouHttp", "WebView CookieManager purge skipped/failed: ${err.message}")
+        if (waitingCallback) {
+          latch.countDown()
+        }
+      }
+      try {
+        WebStorage.getInstance().deleteAllData()
+      } catch (err: Throwable) {
+        Log.w("GdouHttp", "WebView WebStorage purge skipped/failed: ${err.message}")
+      }
+      if (!waitingCallback) {
+        latch.countDown()
+      }
+    }
+    try {
+      latch.await(1200L, TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
     }
   }
 
@@ -138,7 +176,12 @@ internal class GdouEphemeralCookieJar(
         candidates.add(cookie)
       }
     }
-    candidates.sortByDescending { it.path.length }
+    candidates.sortWith(
+      compareByDescending<Cookie> { it.path.length }
+        .thenByDescending { it.hostOnly }
+        .thenByDescending { it.domain.length }
+        .thenBy { it.domain.lowercase() }
+    )
     // Keep only the most-specific path per cookie name so /authserver JSESSIONID/route
     // never collide with jw.gdou.edu.cn Path=/ JSESSIONID/route behind wfw.gdou.edu.cn!
     val seenNames = HashSet<String>(candidates.size)
@@ -184,7 +227,27 @@ private object GdouSystemAlarmBridge {
   private val mainHandler = Handler(Looper.getMainLooper())
 
   fun handleRequest(context: Context, path: String, rawBody: String): String {
-    if (path.equals("/show-alarms", ignoreCase = true)) {
+    val normalizedPath = path.lowercase()
+    if (normalizedPath == "/alarm-capabilities") {
+      return JSONObject()
+        .put("ok", true)
+        .put("platform", "android")
+        .put("engine", "alarmclock_intent")
+        .put("supported", true)
+        .put("authStatus", "authorized")
+        .toString()
+    }
+
+    if (normalizedPath == "/cancel-system-alarms" || normalizedPath == "/clear-system-alarms") {
+      return JSONObject()
+        .put("ok", true)
+        .put("platform", "android")
+        .put("supported", false)
+        .put("cancelledCount", 0)
+        .toString()
+    }
+
+    if (normalizedPath == "/show-alarms") {
       val latch = CountDownLatch(1)
       var errMsg: String? = null
       mainHandler.post {
@@ -199,10 +262,21 @@ private object GdouSystemAlarmBridge {
           latch.countDown()
         }
       }
-      latch.await(2500L, TimeUnit.MILLISECONDS)
+      val completed = latch.await(2500L, TimeUnit.MILLISECONDS)
+      if (!completed && errMsg == null) {
+        errMsg = "打开系统闹钟超时"
+      }
       return JSONObject()
         .put("ok", errMsg == null)
         .put("error", errMsg ?: "")
+        .toString()
+    }
+
+    if (normalizedPath != "/set-system-alarms") {
+      return JSONObject()
+        .put("ok", false)
+        .put("platform", "android")
+        .put("error", "Unknown alarm bridge path: $path")
         .toString()
     }
 
@@ -263,7 +337,10 @@ private object GdouSystemAlarmBridge {
           firstLatch.countDown()
         }
       }
-      firstLatch.await(2500L, TimeUnit.MILLISECONDS)
+      val firstCompleted = firstLatch.await(2500L, TimeUnit.MILLISECONDS)
+      if (!firstCompleted && firstErr == null) {
+        firstErr = "写入系统闹钟超时"
+      }
       if (firstErr != null) {
         return JSONObject().put("ok", false).put("count", 0).put("error", firstErr).toString()
       }
@@ -417,6 +494,7 @@ class MainApplication : Application(), ReactApplication {
           }, 180L)
           """{"ok":true}"""
         }
+        "theme/set-interface-style" -> """{"ok":true}"""
         else -> JSONObject().put("ok", false).put("error", "Unknown GdouNativeCore action: $action").toString()
       }
       callback(resp)

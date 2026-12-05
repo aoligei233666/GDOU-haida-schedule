@@ -44,11 +44,49 @@ function toUrlSafeBase64(utf8Text: string): string {
 }
 
 function fromUrlSafeBase64(token: string): string {
-  let b64 = token.trim().replace(/-/g, '+').replace(/_/g, '/');
+  let b64 = token.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
   while (b64.length % 4 !== 0) {
     b64 += '=';
   }
   return CryptoJS.enc.Utf8.stringify(CryptoJS.enc.Base64.parse(b64));
+}
+
+function firstNonEmptyString(...vals: Array<unknown>): string {
+  for (const v of vals) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s.length > 0) return s;
+  }
+  return '';
+}
+
+function extractAndDecodeShareToken(text: string): Record<string, unknown> | null {
+  const idx = text.indexOf(COUPLE_SHARE_PREFIX);
+  if (idx === -1) return null;
+  const afterPrefix = text.slice(idx + COUPLE_SHARE_PREFIX.length);
+  const wrappedMatch = afterPrefix.match(
+    /^\s*([A-Za-z0-9+/_=-]+(?:[\r\n \t]+[A-Za-z0-9+/_=-]+)*)/
+  );
+  if (!wrappedMatch) {
+    throw new Error('情侣课表分享码已损坏或复制不完整，请让对方重新点击复制完整口令');
+  }
+  const chunks = wrappedMatch[1]
+    .trim()
+    .split(/[\r\n \t]+/)
+    .filter(Boolean);
+  for (let end = chunks.length; end >= 1; end--) {
+    const candidate = chunks.slice(0, end).join('');
+    try {
+      const jsonStr = fromUrlSafeBase64(candidate);
+      const parsed = JSON.parse(jsonStr);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try stripping any trailing English/ASCII chat text wrapped onto the next line
+    }
+  }
+  throw new Error('情侣课表分享码已损坏或复制不完整，请让对方重新点击复制完整口令');
 }
 
 function normalizeImportedCourse(raw: unknown, idx: number): CourseItem | null {
@@ -86,16 +124,17 @@ function normalizeImportedCourse(raw: unknown, idx: number): CourseItem | null {
   ).sort((a, b) => a - b);
   if (weeks.length === 0) return null;
 
-  const code = String(obj.c ?? obj.code ?? '').trim().slice(0, 30);
-  const teacher = String(obj.t ?? obj.teacher ?? '待定教师').trim().slice(0, 40) || '待定教师';
-  const location = String(obj.l ?? obj.location ?? '待定教室').trim().slice(0, 50) || '待定教室';
-  const campus = String(obj.p ?? obj.campus ?? '').trim().slice(0, 30);
+  const code = firstNonEmptyString(obj.c, obj.code).slice(0, 30);
+  const teacher = firstNonEmptyString(obj.t, obj.teacher).slice(0, 40) || '待定教师';
+  const location =
+    firstNonEmptyString(obj.l, obj.customLocation, obj.location).slice(0, 50) || '待定教室';
+  const campus = firstNonEmptyString(obj.p, obj.campus).slice(0, 30);
   const weekText =
-    String(obj.wt ?? obj.weekText ?? '').trim().slice(0, 40) ||
+    firstNonEmptyString(obj.wt, obj.weekText).slice(0, 40) ||
     `${weeks[0]}-${weeks[weeks.length - 1]}周`;
-  const credit = String(obj.cr ?? obj.credit ?? '').trim().slice(0, 10);
-  const classGroup = String(obj.g ?? obj.classGroup ?? '').trim().slice(0, 40);
-  const rawColor = Number(obj.ci ?? obj.colorIndex);
+  const credit = firstNonEmptyString(obj.cr, obj.credit).slice(0, 10);
+  const classGroup = firstNonEmptyString(obj.g, obj.classGroup).slice(0, 40);
+  const rawColor = Number(obj.ci ?? obj.customColorIndex ?? obj.colorIndex);
   const colorIndex = Number.isInteger(rawColor) && rawColor >= 0
     ? rawColor % COURSE_PALETTE.length
     : stableColorIndex(name);
@@ -119,6 +158,21 @@ function normalizeImportedCourse(raw: unknown, idx: number): CourseItem | null {
   };
 }
 
+function isShareableCourse(c: CourseItem): boolean {
+  return (
+    !c.parseWarning &&
+    Number.isInteger(c.dayOfWeek) &&
+    c.dayOfWeek >= 1 &&
+    c.dayOfWeek <= 7 &&
+    Number.isInteger(c.startSection) &&
+    Number.isInteger(c.endSection) &&
+    c.startSection >= 1 &&
+    c.endSection >= c.startSection &&
+    c.endSection <= 16 &&
+    c.weeks.length > 0
+  );
+}
+
 /**
  * Encode a student's course list into a compact, credential-free share string (`GDOU-COUPLE-V1:...`)
  * suitable for pasting directly in WeChat / QQ / SMS.
@@ -130,15 +184,7 @@ export function encodeCoupleShareCode(input: {
   courses: CourseItem[];
 }): string {
   const cleanCourses: CompactCourseWire[] = input.courses
-    .filter(
-      (c) =>
-        !c.parseWarning &&
-        c.dayOfWeek >= 1 &&
-        c.dayOfWeek <= 7 &&
-        c.startSection >= 1 &&
-        c.endSection >= c.startSection &&
-        c.weeks.length > 0
-    )
+    .filter(isShareableCourse)
     .slice(0, MAX_IMPORTED_COURSES)
     .map((c) => {
       const wire: CompactCourseWire = {
@@ -150,12 +196,18 @@ export function encodeCoupleShareCode(input: {
       };
       if (c.code) wire.c = c.code;
       if (c.teacher) wire.t = c.teacher;
-      if (c.location) wire.l = c.location;
+      const effectiveLocation = c.customLocation?.trim() || c.location;
+      if (effectiveLocation) wire.l = effectiveLocation;
       if (c.campus) wire.p = c.campus;
       if (c.weekText) wire.wt = c.weekText;
       if (c.credit) wire.cr = c.credit;
       if (c.classGroup) wire.g = c.classGroup;
-      wire.ci = c.colorIndex;
+      wire.ci =
+        typeof c.customColorIndex === 'number' &&
+        Number.isInteger(c.customColorIndex) &&
+        c.customColorIndex >= 0
+          ? c.customColorIndex % COURSE_PALETTE.length
+          : c.colorIndex;
       return wire;
     });
 
@@ -192,7 +244,7 @@ export function buildCoupleShareJsonFileContent(input: {
       termStartDate: input.termStartDate,
       exportedAtIso: new Date().toISOString(),
       shareCode: code,
-      courses: input.courses.filter((c) => !c.parseWarning && c.weeks.length > 0),
+      courses: input.courses.filter(isShareableCourse),
     }),
     null,
     2
@@ -201,7 +253,7 @@ export function buildCoupleShareJsonFileContent(input: {
 
 /**
  * Decode either:
- * 1) A `GDOU-COUPLE-V1:...` share code (even if surrounded by WeChat chat text!), OR
+ * 1) A `GDOU-COUPLE-V1:...` share code (even if surrounded by WeChat chat text or line wraps!), OR
  * 2) A `.json` file exported by `buildCoupleShareJsonFileContent`.
  */
 export function decodeCoupleSharePayload(
@@ -213,27 +265,28 @@ export function decodeCoupleSharePayload(
     throw new Error('粘贴内容为空，请粘贴对方发来的「GDOU-COUPLE-V1:...」情侣分享码');
   }
 
-  // 1. Check if text contains GDOU-COUPLE-V1:<base64url> anywhere inside chat message
-  const prefixMatch = text.match(/GDOU-COUPLE-V1:([A-Za-z0-9+/_=-]+)/);
   let decodedObj: Record<string, unknown> | null = null;
 
-  if (prefixMatch) {
+  if (text.startsWith('{')) {
+    let parsedJson: unknown;
     try {
-      const jsonStr = fromUrlSafeBase64(prefixMatch[1]);
-      decodedObj = JSON.parse(jsonStr) as Record<string, unknown>;
-    } catch {
-      throw new Error('情侣课表分享码已损坏或复制不完整，请让对方重新点击复制完整口令');
-    }
-  } else if (text.startsWith('{')) {
-    try {
-      const parsedJson = JSON.parse(text) as Record<string, unknown>;
-      if (typeof parsedJson.shareCode === 'string' && parsedJson.shareCode.includes(COUPLE_SHARE_PREFIX)) {
-        return decodeCoupleSharePayload(parsedJson.shareCode, overridePartnerName);
-      }
-      decodedObj = parsedJson;
+      parsedJson = JSON.parse(text);
     } catch {
       throw new Error('课表文件内容不是有效的 JSON 格式');
     }
+    if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+      throw new Error('无法解析情侣课表数据');
+    }
+    const jsonRecord = parsedJson as Record<string, unknown>;
+    if (
+      typeof jsonRecord.shareCode === 'string' &&
+      jsonRecord.shareCode.includes(COUPLE_SHARE_PREFIX)
+    ) {
+      return decodeCoupleSharePayload(jsonRecord.shareCode, overridePartnerName);
+    }
+    decodedObj = jsonRecord;
+  } else if (text.includes(COUPLE_SHARE_PREFIX)) {
+    decodedObj = extractAndDecodeShareToken(text);
   } else {
     throw new Error('未识别到有效的情侣课表口令（须包含 GDOU-COUPLE-V1: 开头）');
   }

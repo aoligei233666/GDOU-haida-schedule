@@ -77,6 +77,28 @@ function normalizeAcademicYear(xnm?: string, xnmmc?: string): string {
   return m || '当前学年';
 }
 
+function firstNonEmpty(...vals: Array<unknown>): string {
+  for (const v of vals) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s.length > 0) return s;
+  }
+  return '';
+}
+
+export function resolveGradeTermKey(
+  g: Pick<GradeItem, 'termKey' | 'academicYear' | 'semester'>
+): string {
+  const explicit = String(g.termKey ?? '').trim();
+  if (explicit) return explicit;
+  const year = String(g.academicYear ?? '').trim();
+  const sem = String(g.semester ?? '').trim();
+  if (year || sem) {
+    return `${year || '当前学年'} 第${sem || '1'}学期`;
+  }
+  return '未分学期';
+}
+
 /**
  * Parse 正方教务 `/cjcx/cjcx_cxXsgrcj.html?doType=query` JSON response into GradeItem[].
  * Marks `gpaEstimated` / `scoreEstimated` whenever official `jd`/`bfzcj` was absent and locally estimated.
@@ -97,15 +119,16 @@ export function parseZfGradesResponse(raw: unknown): GradeItem[] {
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
-    const courseName = String(item.kcmc ?? '').trim();
+    const courseName = firstNonEmpty(item.kcmc);
     if (!courseName) continue;
 
-    const courseCode = String(item.kch ?? item.kch_id ?? '').trim();
-    const creditNum = parseFloat(String(item.xf ?? '0'));
+    const courseCode = firstNonEmpty(item.kch, item.kch_id);
+    const creditNum = parseFloat(firstNonEmpty(item.xf) || '0');
     const credit = Number.isFinite(creditNum) && creditNum >= 0 ? creditNum : 0;
 
-    const scoreText = String(item.cj ?? item.bfzcj ?? '').trim();
-    const bfzNum = parseFloat(String(item.bfzcj ?? item.cj ?? ''));
+    const scoreText = firstNonEmpty(item.cj, item.bfzcj);
+    const bfzRaw = firstNonEmpty(item.bfzcj, item.cj);
+    const bfzNum = bfzRaw ? parseFloat(bfzRaw) : NaN;
     const mapped = TEXT_SCORE_MAP[scoreText];
 
     const scoreEstimated = !Number.isFinite(bfzNum) && Boolean(mapped);
@@ -115,7 +138,8 @@ export function parseZfGradesResponse(raw: unknown): GradeItem[] {
         ? mapped.score
         : null;
 
-    const rawJd = parseFloat(String(item.jd ?? ''));
+    const jdRaw = firstNonEmpty(item.jd);
+    const rawJd = jdRaw ? parseFloat(jdRaw) : NaN;
     let gpa = 0;
     let passed = false;
     let gpaEstimated = false;
@@ -136,17 +160,17 @@ export function parseZfGradesResponse(raw: unknown): GradeItem[] {
     const academicYear = normalizeAcademicYear(item.xnm, item.xnmmc);
     const semester = normalizeSemester(item.xqm, item.xqmmc);
     const termKey = `${academicYear} 第${semester}学期`;
-    const courseCategory = String(item.kcxzmc ?? item.kclbmc ?? '普通课程').trim();
-    const examNature = String(item.ksxz ?? item.ksxzmc ?? '正常考试').trim();
-    const teacher = String(item.jsxm ?? '').trim();
+    const courseCategory = firstNonEmpty(item.kcxzmc, item.kclbmc) || '普通课程';
+    const examNature = firstNonEmpty(item.ksxz, item.ksxzmc) || '正常考试';
+    const teacher = firstNonEmpty(item.jsxm);
 
     const dedup = `${courseCode || courseName}|${termKey}|${examNature}|${scoreText}`;
     if (seen.has(dedup)) continue;
     seen.add(dedup);
 
-    const jxbId = String(item.jxb_id ?? '').trim() || undefined;
-    const rawXnm = String(item.xnm ?? '').trim() || undefined;
-    const rawXqm = String(item.xqm ?? '').trim() || undefined;
+    const jxbId = firstNonEmpty(item.jxb_id) || undefined;
+    const rawXnm = firstNonEmpty(item.xnm) || undefined;
+    const rawXqm = firstNonEmpty(item.xqm) || undefined;
 
     grades.push({
       id: `grade-${i}-${courseCode || courseName}-${termKey}`,
@@ -272,9 +296,9 @@ export function parseZfGradeSubScoresResponse(raw: unknown): GradeSubScoreItem[]
     for (const entry of list) {
       if (!entry || typeof entry !== 'object') continue;
       const rec = entry as Record<string, unknown>;
-      const rawName = String(rec.xmblmc ?? rec.cjfx ?? rec.xmbmc ?? rec.fxmc ?? rec.name ?? '').trim();
-      const rawWeight = String(rec.xmbl ?? rec.bl ?? rec.qz ?? rec.weight ?? '').trim();
-      const rawScore = String(rec.xmcj ?? rec.cj ?? rec.score ?? rec.fxcj ?? '').trim();
+      const rawName = firstNonEmpty(rec.xmblmc, rec.cjfx, rec.xmbmc, rec.fxmc, rec.name);
+      const rawWeight = firstNonEmpty(rec.xmbl, rec.bl, rec.qz, rec.weight);
+      const rawScore = firstNonEmpty(rec.xmcj, rec.cj, rec.score, rec.fxcj);
       if (!rawName) continue;
       const inlineMatch = rawName.match(/^(.+?)\s*[（(]\s*([0-9.]+%?)\s*[）)]$/);
       if (inlineMatch) {
@@ -296,12 +320,24 @@ export function parseZfGradeSubScoresResponse(raw: unknown): GradeSubScoreItem[]
   return out;
 }
 
-function deduplicateBestAttempts(grades: GradeItem[]): GradeItem[] {
+export function deduplicateBestAttempts(grades: GradeItem[]): GradeItem[] {
   const bestByCourse = new Map<string, GradeItem>();
   for (const g of grades) {
     const key = g.courseCode || g.courseName;
     const prev = bestByCourse.get(key);
-    if (!prev || g.gpa > prev.gpa || (g.numericScore ?? 0) > (prev.numericScore ?? 0)) {
+    if (!prev) {
+      bestByCourse.set(key, g);
+      continue;
+    }
+    if (g.passed !== prev.passed) {
+      if (g.passed) bestByCourse.set(key, g);
+      continue;
+    }
+    if (g.gpa !== prev.gpa) {
+      if (g.gpa > prev.gpa) bestByCourse.set(key, g);
+      continue;
+    }
+    if ((g.numericScore ?? -1) > (prev.numericScore ?? -1)) {
       bestByCourse.set(key, g);
     }
   }
@@ -315,7 +351,7 @@ function deduplicateBestAttempts(grades: GradeItem[]): GradeItem[] {
 export function computeTermBreakdowns(grades: GradeItem[]): TermGradeBreakdown[] {
   const grouped = new Map<string, GradeItem[]>();
   for (const g of grades) {
-    const key = g.termKey || `${g.academicYear} 第${g.semester}学期`;
+    const key = resolveGradeTermKey(g);
     const list = grouped.get(key) ?? [];
     list.push(g);
     grouped.set(key, list);

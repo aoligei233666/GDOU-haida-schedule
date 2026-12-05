@@ -2,13 +2,18 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import {
   Alert,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   exportFullLocalBackupFile,
   parseAndValidateBackupJson,
@@ -23,6 +28,7 @@ interface Props {
 
 export const BackupRestoreCard: React.FC<Props> = ({ appData, onRestoreBackupData }) => {
   const { colors } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const [exporting, setExporting] = useState(false);
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [jsonInput, setJsonInput] = useState('');
@@ -111,55 +117,82 @@ export const BackupRestoreCard: React.FC<Props> = ({ appData, onRestoreBackupDat
         animationType="slide"
         onRequestClose={() => setRestoreModalOpen(false)}
       >
-        <View style={styles.modalBackdrop}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => {
+              Keyboard.dismiss();
+              setRestoreModalOpen(false);
+            }}
+          />
           <View
             style={[
               styles.modalCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                marginBottom: Math.max(insets.bottom, 12),
+              },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-              恢复 `.gdoubackup.json` 备份
-            </Text>
-            <Text style={[styles.modalHint, { color: colors.textSecondary }]}>
-              用文本编辑器或文件管理器打开旧手机导出的 `.gdoubackup.json`，全选复制并粘贴到下方即可校验恢复（全程本地离线）。
-            </Text>
-            <TextInput
-              style={[
-                styles.jsonArea,
-                {
-                  backgroundColor: colors.surfaceElevated,
-                  borderColor: colors.border,
-                  color: colors.textPrimary,
-                },
-              ]}
-              value={jsonInput}
-              onChangeText={setJsonInput}
-              multiline
-              placeholder='{"format": "gdou-schedule-backup-v1", ...}'
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            <View style={styles.btnRow}>
-              <TouchableOpacity
+            <ScrollView
+              bounces={false}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+                恢复 `.gdoubackup.json` 备份
+              </Text>
+              <Text style={[styles.modalHint, { color: colors.textSecondary }]}>
+                用文本编辑器或文件管理器打开旧手机导出的 `.gdoubackup.json`，全选复制并粘贴到下方即可校验恢复（全程本地离线）。
+              </Text>
+              <TextInput
                 style={[
-                  styles.secondaryBtn,
-                  { backgroundColor: colors.surfaceElevated, borderColor: colors.border },
+                  styles.jsonArea,
+                  {
+                    backgroundColor: colors.surfaceElevated,
+                    borderColor: colors.border,
+                    color: colors.textPrimary,
+                  },
                 ]}
-                onPress={() => setRestoreModalOpen(false)}
-              >
-                <Text style={[styles.secondaryBtnText, { color: colors.textSecondary }]}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.primaryBtn, { backgroundColor: colors.emerald }]}
-                onPress={handleValidateAndRestore}
-              >
-                <Text style={styles.primaryBtnText}>校验并恢复</Text>
-              </TouchableOpacity>
-            </View>
+                value={jsonInput}
+                onChangeText={setJsonInput}
+                multiline
+                placeholder='{"format": "gdou-schedule-backup-v1", ...}'
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: colors.surfaceElevated, borderColor: colors.border },
+                  ]}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setRestoreModalOpen(false);
+                  }}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: colors.textSecondary }]}>取消</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { backgroundColor: colors.emerald }]}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    handleValidateAndRestore();
+                  }}
+                >
+                  <Text style={styles.primaryBtnText}>校验并恢复</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -170,7 +203,6 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    marginBottom: 14,
   },
   header: {
     flexDirection: 'row',

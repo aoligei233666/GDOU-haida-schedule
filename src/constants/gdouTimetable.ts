@@ -192,16 +192,18 @@ export function setDynamicTermStartDates(map: Record<string, string>): void {
 export function getDefaultTermStartDateForTerm(xnm: string, xqm: string): string | null {
   const startYear = parseInt(String(xnm ?? '').trim(), 10);
   if (!Number.isFinite(startYear) || startYear < 2000 || startYear > 2100) return null;
-  const sem = String(xqm ?? '').trim();
-  const remoteKey = `${startYear}-${sem}`;
-  const remoteVal = remoteTermStartDatesMap[remoteKey];
+  const rawSem = String(xqm ?? '').trim();
+  const sem = rawSem === '1' ? '3' : rawSem === '2' ? '12' : rawSem;
+  const remoteVal =
+    remoteTermStartDatesMap[`${startYear}-${sem}`] ??
+    remoteTermStartDatesMap[`${startYear}-${rawSem}`];
   if (remoteVal && /^\d{4}-\d{2}-\d{2}$/.test(remoteVal)) {
     return remoteVal;
   }
-  if (sem === '3' || sem === '1') {
+  if (sem === '3') {
     return snapAnchorToTermMonday(new Date(startYear, 8, 1));
   }
-  if (sem === '12' || sem === '2') {
+  if (sem === '12') {
     return snapAnchorToTermMonday(new Date(startYear + 1, 2, 1));
   }
   if (sem === '16') {
@@ -212,10 +214,14 @@ export function getDefaultTermStartDateForTerm(xnm: string, xqm: string): string
 
 /**
  * Derive a reasonable default Monday for the current academic term.
+ * Consults dynamic remote term start dates first, then falls back to GDOU convention:
  * Fall semester usually starts on the Monday of Sep 1 week;
  * Spring semester usually starts on the first Monday of March.
  */
 export function getDefaultTermStartDate(now: Date = new Date()): string {
+  const term = deriveCurrentTermParams(now);
+  const fromTerm = getDefaultTermStartDateForTerm(term.xnm, term.xqm);
+  if (fromTerm) return fromTerm;
   const year = now.getFullYear();
   const month = now.getMonth() + 1; // 1..12
   if (month >= 8 || month === 1) {

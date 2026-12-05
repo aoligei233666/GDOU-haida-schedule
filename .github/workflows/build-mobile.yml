@@ -223,6 +223,7 @@ jobs:
           grep -q "GdouEphemeralNetworking.install()" ios/*/AppDelegate.swift
           grep -q "GdouOtaBundle.resolveBundleURL()" ios/*/AppDelegate.swift
           grep -q "RCTHTTPRequestHandler.h" ios/*/*-Bridging-Header.h
+          grep -q "RCTReloadCommand.h" ios/*/*-Bridging-Header.h
           grep -q "GdouEphemeralNetworking.swift" ios/*.xcodeproj/project.pbxproj
           grep -q "SWIFT_OBJC_BRIDGING_HEADER" ios/*.xcodeproj/project.pbxproj
           node -e '
@@ -256,11 +257,13 @@ jobs:
         run: |
           set -o pipefail
           WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
-          SCHEME_FILE=$(find *.xcodeproj/xcshareddata/xcschemes -maxdepth 1 -name "*.xcscheme" 2>/dev/null | head -n 1)
-          if [ -n "$SCHEME_FILE" ]; then
-            SCHEME=$(basename "$SCHEME_FILE" .xcscheme)
-          else
-            SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          PROJ=$(ls -d *.xcodeproj | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          if [ ! -f "$PROJ/xcshareddata/xcschemes/${SCHEME}.xcscheme" ]; then
+            SCHEME_FILE=$(find "$PROJ/xcshareddata/xcschemes" -maxdepth 1 -name "*.xcscheme" ! -name "*Widget*" 2>/dev/null | head -n 1 || true)
+            if [ -n "$SCHEME_FILE" ]; then
+              SCHEME=$(basename "$SCHEME_FILE" .xcscheme)
+            fi
           fi
           echo "Building workspace=$WORKSPACE scheme=$SCHEME"
           mkdir -p build
@@ -431,7 +434,11 @@ jobs:
             console.log("Generated", outPath, manifest);
           '
           APP_VERSION=$(node -p "require('./app.json').expo.version")
-          node scripts/sign-ota-manifest.mjs "dist/haida-schedule-v${APP_VERSION}-ota-manifest.json"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]] || [ "${{ inputs.publish_release }}" = "true" ]; then
+            node scripts/sign-ota-manifest.mjs "dist/haida-schedule-v${APP_VERSION}-ota-manifest.json" --require-key
+          else
+            node scripts/sign-ota-manifest.mjs "dist/haida-schedule-v${APP_VERSION}-ota-manifest.json"
+          fi
 
       - name: Upload OTA manifest artifact
         uses: actions/upload-artifact@v4
@@ -487,7 +494,7 @@ jobs:
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git add altstore-source.json
               git commit -m "chore(release): sync exact ${TAG} IPA size (${IPA_SIZE}) in altstore-source.json [skip ci]"
-              git push origin main
+              git push origin main || echo "::warning::Could not push altstore-source.json size update to main (e.g. branch protection); continuing GitHub Release publish."
             fi
           fi
 

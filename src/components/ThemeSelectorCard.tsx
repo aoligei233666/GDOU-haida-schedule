@@ -70,7 +70,6 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    marginBottom: 14,
   },
   header: {
     flexDirection: 'row',

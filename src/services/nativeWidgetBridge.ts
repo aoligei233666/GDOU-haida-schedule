@@ -104,7 +104,10 @@ export async function syncNativeWidgetsAndLiveStatus(
   if (Platform.OS === 'ios') {
     const res = await callNativeWidgetBridge(
       settings.enableLiveActivity ? '/live-activity/upsert' : '/live-activity/stop',
-      payload
+      {
+        ...payload,
+        enableLiveActivity: Boolean(settings.enableLiveActivity),
+      }
     );
     liveActivitySynced = Boolean(res.ok);
   }
@@ -119,6 +122,47 @@ export async function syncNativeWidgetsAndLiveStatus(
     ongoingSynced,
     liveActivitySynced,
   };
+}
+
+/**
+ * Convert an absolute iOS/Android wallpaper URI inside app Documents (`.../Documents/gdou-wallpaper/...`)
+ * into a container-independent relative path (`gdou-wallpaper/...`) so iOS sideload re-signs
+ * (which randomize the Application container UUID) never break the persisted custom wallpaper.
+ */
+export function normalizeWallpaperStorageUri(rawUri?: string): string | undefined {
+  const trimmed = String(rawUri ?? '').trim();
+  if (!trimmed) return undefined;
+  const match = trimmed.match(/(?:^|\/)(gdou-wallpaper\/[^/?#]+)$/i);
+  if (match && match[1]) {
+    return match[1];
+  }
+  return trimmed;
+}
+
+/**
+ * Resolve a persisted wallpaper path (relative `gdou-wallpaper/...` or legacy absolute path)
+ * into a live `file://` URI rooted in the current `Paths.document` container.
+ */
+export function resolveWallpaperDisplayUri(rawUri?: string): string | undefined {
+  const trimmed = String(rawUri ?? '').trim();
+  if (!trimmed) return undefined;
+  const relMatch = trimmed.match(/(?:^|\/)(gdou-wallpaper\/[^/?#]+)$/i);
+  if (relMatch && relMatch[1]) {
+    try {
+      const docFile = new File(Paths.document, relMatch[1]);
+      if (docFile.exists) {
+        return docFile.uri;
+      }
+      // If the relative path was not yet under Documents (e.g. legacy Android filesDir), fall back
+      if (trimmed.startsWith('file://')) {
+        return trimmed;
+      }
+      return docFile.uri;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
 }
 
 /**
@@ -137,7 +181,7 @@ export async function pickNativeBackgroundImage(): Promise<{
     return { ok: false, cancelled: true };
   }
   if (res.ok && typeof res.uri === 'string' && res.uri) {
-    return { ok: true, uri: res.uri };
+    return { ok: true, uri: normalizeWallpaperStorageUri(res.uri) || res.uri };
   }
   return {
     ok: false,
@@ -174,7 +218,7 @@ export async function exportHdSchedulePng(
 
   const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
   const file = new File(Paths.cache, safeName);
-  file.write(cleanBase64, { encoding: 'base64' });
+  await file.write(cleanBase64, { encoding: 'base64' });
   const fileUri = file.uri;
 
   const canShare = await Sharing.isAvailableAsync();
@@ -189,17 +233,33 @@ export async function exportHdSchedulePng(
   return { ok: true, savedToGallery: false, fileUri };
 }
 
+const MAX_WALLPAPER_DATA_URI_BYTES = 12 * 1024 * 1024; // 12 MB safety cap against WebView OOM
+
+function detectImageMimeType(uri: string): string {
+  const lower = uri.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic';
+  return 'image/jpeg';
+}
+
 /**
- * Read a local picked wallpaper file (`file://...`) into a JPEG/PNG data URI for HD Canvas rendering.
+ * Read a local picked wallpaper file (`file://...` or relative `gdou-wallpaper/...`)
+ * into a data URI for HD Canvas rendering.
  */
 export async function readLocalImageAsDataUri(uri?: string): Promise<string | null> {
-  if (!uri) return null;
+  const resolved = resolveWallpaperDisplayUri(uri);
+  if (!resolved) return null;
   try {
-    const f = new File(uri);
+    const f = new File(resolved);
     if (!f.exists) return null;
+    if (typeof f.size === 'number' && f.size > MAX_WALLPAPER_DATA_URI_BYTES) {
+      return null;
+    }
     const b64 = await f.base64();
     if (!b64) return null;
-    const mime = uri.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    const mime = detectImageMimeType(resolved);
     return `data:${mime};base64,${b64}`;
   } catch {
     return null;

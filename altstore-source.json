@@ -20,14 +20,23 @@
       "iconURL": "https://raw.githubusercontent.com/aoligei233666/GDOU-haida-schedule/main/assets/icon.png",
       "tintColor": "#0284C7",
       "category": "utilities",
-      "version": "2.0.1",
-      "buildVersion": "14",
-      "versionDate": "2026-11-27",
-      "versionDescription": "v2.0.1（深色模式全量精修与窄屏优化，支持 v2.0.0 应用内直接热更新）：\n1. 全面补齐深色模式内部卡片与控件适配：修复课表页今日课程横幅、考试页卡片与录入弹窗、绩点页学分/培养方案/成绩明细卡片与闹钟日历页卡片在深色模式下仍残留浅色白底的问题；\n2. 优化窄屏（360dp）开启情侣课表后顶部「我的 / 情侣同屏 / 伴侣」三段切换胶囊的布局，消除「情侣同屏」文字两行折行；\n3. 保持 Runtime v4 兼容，已安装 v2.0.0 的用户可直接通过软件内 OTA 热更新完成秒级升级（Ed25519 验签 + SHA-256 校验）。",
-      "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.1/haida-schedule-v2.0.1-ios-unsigned.ipa",
-      "size": 12372480,
+      "version": "2.0.2",
+      "buildVersion": "15",
+      "versionDate": "2026-12-05",
+      "versionDescription": "v2.0.2（全量质量审计深度修复版 — iPhone UI/深色模式闭环、iOS/Android 原生稳定性、解析/闹钟与安全加固）：\n1. iPhone 与深色模式全量闭环：设置页、课程详情、教务同步、更新弹窗及全部 7 个工具/外观/情侣弹窗全面适配深色模式并联动原生键盘/Alert 外观；接入启动屏平滑过渡；修复情侣模式灵动岛顶部色差、iOS 连续 Modal 切换丢弹窗、窄屏周网格/按钮折行、键盘防遮挡与课表海报导出顶部裁切；\n2. iOS/Android 原生内核深度修复：iOS OTA 改用 RCTReloadCommand 干净重载避免双运行时冲突并修复容器迁移后资源软链失效；URLProtocol 加锁防护多线程竞态与 302 登出清 Cookie 链路；小组件与灵动岛新增实时倒计时、动态字体适配与后台防重复刷新；修复 iOS AlarmKit 过期一次性闹钟误转循环；Android 新增纯白单色通知图标、修复相册选择器竞态与 MediaStore 异常残留；\n3. 核心引擎与零留存安全加固：修复开学前假期周次、单双周括号表达式、空教室/成绩去重、调休闹钟与日历冲突、备份恢复与文件写入 await；强化 OTA 清单版本防回放/防降级与 GitHub 仓库路径锁定，消除硬编码凭据清理回执并采用严格串行注销链路。\n（注：保持 Runtime v4 兼容，v2.0.0/v2.0.1 可直接 OTA 升级 JS 层修复；建议全新覆盖安装 v2.0.2 IPA/APK 以获取全部原生层修复。）",
+      "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.2/haida-schedule-v2.0.2-ios-unsigned.ipa",
+      "size": 12450000,
       "minOSVersion": "16.4",
       "versions": [
+        {
+          "version": "2.0.2",
+          "buildVersion": "15",
+          "date": "2026-12-05",
+          "localizedDescription": "v2.0.2：\n1. 全应用与 11 个弹窗深色模式彻底闭环，联动 iOS 原生深色键盘/Alert，接入启动屏平滑过渡，修复 iOS 连续 Modal 切换、安全区/键盘遮挡、窄屏排版与海报裁切；\n2. 原生内核深度加固：iOS OTA 改用 RCTReloadCommand 干净重载、URLProtocol 全锁线程安全、小组件/灵动岛倒计时与常亮屏优化、AlarmKit 过期闹钟修复；Android 单色通知图标与相册/挂件加固；\n3. 教务解析、校历调休、系统闹钟/日历、OTA 防回放与零留存串行注销全面修复。",
+          "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.2/haida-schedule-v2.0.2-ios-unsigned.ipa",
+          "size": 12450000,
+          "minOSVersion": "16.4"
+        },
         {
           "version": "2.0.1",
           "buildVersion": "14",
@@ -134,9 +143,8 @@
         ],
         "privacy": {
           "NSAlarmKitUsageDescription": "用于在 iOS 系统中直接写入海大课表每日早起、课前及考前系统级闹钟（支持锁屏全屏响铃与穿透静音/专注模式）",
-          "NSCalendarsUsageDescription": "用于将您的广东海洋大学课表与考试日程一键写入系统日历",
-          "NSCalendarsFullAccessUsageDescription": "用于创建并同步“海大课表”专属系统日历及考试提醒",
-          "NSRemindersUsageDescription": "用于设置课前提醒与考前提醒事项"
+          "NSCalendarsUsageDescription": "允许“海大课表”访问系统日历，以便一键导入课程表与考试安排。",
+          "NSCalendarsFullAccessUsageDescription": "用于创建并同步“海大课表”专属系统日历及考试提醒"
         }
       },
       "screenshotURLs": []

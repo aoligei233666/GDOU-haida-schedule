@@ -7,6 +7,7 @@
 -keep class com.reactnativecommunity.** { *; }
 -keep class com.th3rdwave.safeareacontext.** { *; }
 -keep class cn.edu.gdou.schedule.** { *; }
+-keep class cn.edu.gdou.nativecore.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

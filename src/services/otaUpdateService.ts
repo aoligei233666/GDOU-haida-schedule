@@ -138,6 +138,10 @@ export function getEffectiveRunningVersion(
   const base = normalizeVersionTag(nativeVersion);
   const ota = activeOtaOverride !== undefined ? activeOtaOverride : readActiveOtaState();
   if (ota?.otaVersion) {
+    const otaBaseNative = normalizeVersionTag(ota.baseNativeVersion || '');
+    if (otaBaseNative && otaBaseNative !== base) {
+      return base;
+    }
     const otaVer = normalizeVersionTag(ota.otaVersion);
     if (compareSemver(otaVer, base) > 0) {
       return otaVer;
@@ -267,6 +271,22 @@ export async function clearOtaAndRollbackToEmbedded(): Promise<void> {
   await triggerNativeOtaReload();
 }
 
+const MANIFEST_FETCH_TIMEOUT_MS = 12_000;
+
+function extractReleaseVersionFromUrlOrAsset(downloadUrl: string, assetName: string): string {
+  const urlMatch = downloadUrl.match(/\/releases\/download\/[vV]?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)\//);
+  if (urlMatch?.[1]) {
+    return normalizeVersionTag(urlMatch[1]);
+  }
+  const assetMatch = assetName.match(
+    /-v(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)(?:-(?:android|ios))/i
+  );
+  if (assetMatch?.[1]) {
+    return normalizeVersionTag(assetMatch[1]);
+  }
+  return '';
+}
+
 export async function fetchOptionalOtaManifest(
   manifestUrl: string | null | undefined,
   signal?: AbortSignal
@@ -279,20 +299,47 @@ export async function fetchOptionalOtaManifest(
     ...buildCampusMirrorDownloadUrls(manifestUrl).map((url) => ({ url, fromMirror: true })),
   ];
 
+  let lastMirrorSigError: Error | null = null;
+
   for (const candidate of candidates) {
+    if (signal?.aborted) {
+      const abortErr = new Error('已取消拉取更新清单');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    let isDirectSignatureFailure = false;
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, MANIFEST_FETCH_TIMEOUT_MS);
+
     try {
       const resp = await fetch(candidate.url, {
         method: 'GET',
         credentials: 'omit',
         headers: { Accept: 'application/json' },
-        signal,
+        signal: controller.signal,
       });
       if (!resp.ok) continue;
       const parsed = (await resp.json()) as RemoteOtaManifest;
       const sigCheck = verifyOtaManifestSignature(parsed);
-      // Hard reject any tampered signature on both direct GitHub and mirrors
+      // Hard reject tampered signatures on official direct GitHub immediately;
+      // on mirrors, record the error and continue failover to remaining mirrors
       if (sigCheck.present && !sigCheck.valid) {
-        throw new Error(sigCheck.reason || 'OTA 清单 Ed25519 签名校验失败');
+        const reason = sigCheck.reason || 'OTA 清单 Ed25519 签名校验失败';
+        const sigErr = new Error(
+          reason.includes('Ed25519') ? reason : `OTA 清单 Ed25519 签名校验失败：${reason}`
+        );
+        if (!candidate.fromMirror) {
+          isDirectSignatureFailure = true;
+          throw sigErr;
+        }
+        lastMirrorSigError = sigErr;
+        continue;
       }
       // Mirrors are ONLY trusted when the manifest carries a valid Ed25519 signature!
       if (candidate.fromMirror && !sigCheck.valid) {
@@ -300,11 +347,19 @@ export async function fetchOptionalOtaManifest(
       }
       return { manifest: parsed, fromMirror: candidate.fromMirror, signatureValid: sigCheck.valid };
     } catch (err) {
-      if (err instanceof Error && err.message.includes('Ed25519')) {
+      if (isDirectSignatureFailure || signal?.aborted) {
         throw err;
       }
-      if (signal?.aborted) throw err;
+      if (timedOut) {
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onExternalAbort);
     }
+  }
+  if (lastMirrorSigError) {
+    throw lastMirrorSigError;
   }
   return null;
 }
@@ -403,6 +458,12 @@ export async function downloadAndApplyGithubOtaUpdate(options: {
     );
   }
   const { manifest, signatureValid } = fetched;
+  const manifestVersion = normalizeVersionTag(manifest.version);
+  if (!manifestVersion || manifestVersion !== normalizedTarget) {
+    throw new Error(
+      `安全校验拦截：OTA 清单声明的版本 (v${manifestVersion || '未知'}) 与目标版本 (v${normalizedTarget}) 不一致，已拒绝可能被重放或降级的更新`
+    );
+  }
   if (
     manifest.minNativeRuntimeVersion &&
     manifest.minNativeRuntimeVersion > NATIVE_OTA_RUNTIME_VERSION
@@ -502,33 +563,62 @@ export async function downloadAndApplyGithubOtaUpdate(options: {
 export async function downloadAndOpenReleaseInstaller(options: {
   downloadUrl: string;
   assetName: string;
+  expectedVersion?: string;
   otaManifestUrl?: string | null;
   expectedSizeBytes?: number | null;
   onProgress?: (info: TransferProgressInfo) => void;
   signal?: AbortSignal;
 }): Promise<{ fileUri: string; handedOff: boolean }> {
-  const { downloadUrl, assetName, otaManifestUrl, expectedSizeBytes, onProgress, signal } = options;
+  const {
+    downloadUrl,
+    assetName,
+    expectedVersion,
+    otaManifestUrl,
+    expectedSizeBytes,
+    onProgress,
+    signal,
+  } = options;
 
   if (!isTrustedGithubReleaseUrl(downloadUrl)) {
     throw new Error('安全校验拦截：安装包下载地址不属于受信任的 GitHub 官方 HTTPS 域名');
   }
 
+  const expectedVersionTag = normalizeVersionTag(
+    expectedVersion || extractReleaseVersionFromUrlOrAsset(downloadUrl, assetName)
+  );
   let expectedInstallerSha256: string | undefined;
   let allowMirrors = false;
   try {
     const fetched = await fetchOptionalOtaManifest(otaManifestUrl, signal);
-    if (fetched?.signatureValid) {
-      const candidateSha =
-        Platform.OS === 'android'
-          ? fetched.manifest.androidApkSha256
-          : fetched.manifest.iosIpaSha256;
-      if (candidateSha && /^[0-9a-f]{64}$/i.test(candidateSha.trim())) {
-        expectedInstallerSha256 = candidateSha.trim().toLowerCase();
-        allowMirrors = true;
+    if (fetched) {
+      const manifestVersion = normalizeVersionTag(fetched.manifest.version);
+      if (expectedVersionTag && (!manifestVersion || manifestVersion !== expectedVersionTag)) {
+        throw new Error(
+          `安全校验拦截：安装包校验清单版本 (v${manifestVersion || '未知'}) 与目标版本 (v${expectedVersionTag}) 不一致，已拒绝重放或降级安装`
+        );
+      }
+      if (fetched.signatureValid) {
+        const candidateSha =
+          Platform.OS === 'android'
+            ? fetched.manifest.androidApkSha256
+            : fetched.manifest.iosIpaSha256;
+        if (candidateSha && /^[0-9a-f]{64}$/i.test(candidateSha.trim())) {
+          expectedInstallerSha256 = candidateSha.trim().toLowerCase();
+          allowMirrors = true;
+        }
       }
     }
-  } catch {
-    // Direct GitHub HTTPS fallback remains available
+  } catch (err) {
+    if (
+      signal?.aborted ||
+      (err instanceof Error &&
+        (err.name === 'AbortError' ||
+          err.message.includes('安全校验拦截') ||
+          err.message.includes('Ed25519')))
+    ) {
+      throw err;
+    }
+    // Direct GitHub HTTPS fallback remains available for transient manifest fetch errors
   }
 
   const safeName = assetName.replace(/[^A-Za-z0-9._-]/g, '_');

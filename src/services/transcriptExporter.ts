@@ -5,12 +5,19 @@ import { buildSanitizedTranscriptCsv, buildSanitizedTranscriptText } from './tra
 
 export { buildSanitizedTranscriptCsv, buildSanitizedTranscriptText };
 
+function formatLocalDateStamp(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
+}
+
 export async function exportSanitizedTranscript(
   grades: GradeItem[],
   summary: GpaSummary,
   format: 'csv' | 'txt'
 ): Promise<{ fileUri: string; shared: boolean }> {
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const stamp = formatLocalDateStamp();
   const isCsv = format === 'csv';
   const fileName = isCsv ? `gdou-transcript-${stamp}.csv` : `gdou-transcript-${stamp}.txt`;
   const content = isCsv
@@ -18,7 +25,7 @@ export async function exportSanitizedTranscript(
     : buildSanitizedTranscriptText(grades, summary);
 
   const file = new File(Paths.cache, fileName);
-  file.write(content);
+  await file.write(content);
   const canShare = await Sharing.isAvailableAsync();
   if (canShare) {
     await Sharing.shareAsync(file.uri, {

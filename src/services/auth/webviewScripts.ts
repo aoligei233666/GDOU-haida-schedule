@@ -1,8 +1,6 @@
 import {
   buildCampusCourseSearchParams,
   buildEmptyClassroomQueryParams,
-  buildExamParamVariants,
-  buildGradeQueryParams,
   buildZhengfangBitmask,
   GDOU_AUTH_ORIGIN,
   GDOU_AUTH_PATHS,
@@ -15,8 +13,9 @@ import {
   GDOU_JW_WFW_SSO_SERVICE,
   GDOU_WFW_ORIGIN,
 } from '../../constants/gdouEndpoints';
+import { deriveCurrentTermParams } from '../../constants/gdouTimetable';
 import { getTodayDayOfWeek } from '../scheduleParser';
-import { guessCurrentSectionBlock } from './jwDataClient';
+import { computeClampedTeachingWeek, guessCurrentSectionBlock } from './jwDataClient';
 import { AuxiliarySyncJob, SyncTermOverride } from './types';
 
 /**
@@ -81,7 +80,7 @@ export function buildIncognitoWebViewPreloadScript(): string {
               out = m[1];
             } else {
               var bareAuth = out.match(/^https?:\\/\\/authserver\\.gdou\\.edu\\.cn(?::(?:80|443))?(\\/authserver\\/.*)$/i);
-              if (bareAuth && bareAuth[1] && out.indexOf(encodeURIComponent('https://wfw.gdou.edu.cn/')) === -1) {
+              if (bareAuth && bareAuth[1] && !/(?:[?&])service=https?(?::\\/\\/|%3a%2f%2f)wfw\\.gdou\\.edu\\.cn(?:\\/|%2f|$|&|#)/i.test(out)) {
                 out = bareAuth[1];
               }
             }
@@ -179,8 +178,13 @@ export function buildIncognitoWebViewSyncScript(
           }
         : { kind: 'full_sync' }
   );
+  const derivedTerm = deriveCurrentTermParams();
+  const effectiveXnm = override?.xnm || derivedTerm.xnm;
+  const effectiveXqm = override?.xqm || derivedTerm.xqm;
+  const currentTeachingWeek = computeClampedTeachingWeek(effectiveXnm, effectiveXqm);
   const todayEmptyMaskJson = JSON.stringify({
-    weekMask: String(buildZhengfangBitmask([1], 30)),
+    week: currentTeachingWeek,
+    weekMask: String(buildZhengfangBitmask([currentTeachingWeek], 30)),
     dayOfWeek: String(getTodayDayOfWeek()),
     sectionMask: String(buildZhengfangBitmask(guessCurrentSectionBlock(), 16)),
   });
@@ -260,7 +264,7 @@ export function buildIncognitoWebViewSyncScript(
         if (m && m[1]) return m[1];
         if (host === 'wfw.gdou.edu.cn') {
           var bareAuth = out.match(/^https?:\\/\\/authserver\\.gdou\\.edu\\.cn(?::(?:80|443))?(\\/authserver\\/.*)$/i);
-          if (bareAuth && bareAuth[1] && out.indexOf(encodeURIComponent(ORIGINS.wfw + '/')) === -1) {
+          if (bareAuth && bareAuth[1] && !/(?:[?&])service=https?(?::\\/\\/|%3a%2f%2f)wfw\\.gdou\\.edu\\.cn(?:\\/|%2f|$|&|#)/i.test(out)) {
             return bareAuth[1];
           }
         }
@@ -715,6 +719,21 @@ export function buildIncognitoWebViewSyncScript(
               var ecForm = Object.assign({}, SYNC_JOB.formParams || {});
               if (!ecForm.xnm) ecForm.xnm = xnm;
               if (!ecForm.xqm) ecForm.xqm = xqm;
+              if (!ecForm.xqh_id && emptyClassroomOptionsHtml) {
+                try {
+                  var optDoc = new DOMParser().parseFromString(emptyClassroomOptionsHtml, 'text/html');
+                  var campusSel = optDoc.querySelector('select#xqh_id, select[name="xqh_id"]');
+                  if (campusSel && campusSel.options) {
+                    for (var oi = 0; oi < campusSel.options.length; oi++) {
+                      var oVal = String(campusSel.options[oi].value || '').trim();
+                      if (oVal) {
+                        ecForm.xqh_id = oVal;
+                        break;
+                      }
+                    }
+                  }
+                } catch (e) {}
+              }
               var ecResp = await timedFetch(root + prefix + JW_PATHS.emptyClassroomQuery, {
                 method: 'POST',
                 credentials: 'include',
@@ -774,6 +793,11 @@ export function buildIncognitoWebViewSyncScript(
               window.__GDOU_SYNC_RUNNING__ = false;
               if (isWfwHome) {
                 window.location.href = ORIGINS.jwWfw;
+              } else {
+                post({
+                  type: 'SYNC_ERROR',
+                  message: '教务系统课表接口返回异常 (HTTP ' + kbResp.status + ')，会话可能已失效，请重新同步'
+                });
               }
               return;
             }
@@ -844,7 +868,7 @@ export function buildIncognitoWebViewSyncScript(
             ];
             var examAttempts = 0;
             var examAbortedEarly = false;
-            for (var u = 0; u < JW_PATHS.examQueries.length && (!examJson.items || examJson.items.length === 0) && !examAbortedEarly && examAttempts < 4; u++) {
+            for (var u = 0; u < JW_PATHS.examQueries.length && !(examJson.items && examJson.items.length > 0) && !(examJson.rows && examJson.rows.length > 0) && !examAbortedEarly && examAttempts < 4; u++) {
               for (var b = 0; b < examVariants.length && examAttempts < 4; b++) {
                 examAttempts++;
                 try {
@@ -859,6 +883,9 @@ export function buildIncognitoWebViewSyncScript(
                   }, 15000);
                   if (exResp.status === 401 || exResp.status === 403 || exResp.status === 429 || exResp.status === 901) {
                     examAbortedEarly = true;
+                    break;
+                  }
+                  if (exResp.status === 404 || exResp.status === 405 || exResp.status >= 500) {
                     break;
                   }
                   if (!exResp.ok) continue;
@@ -903,10 +930,17 @@ export function buildIncognitoWebViewSyncScript(
               } catch (e) {}
             }
 
-            // Best-effort grade sub-scores (recent 12 courses with jxb_id)
+            // Best-effort grade sub-scores (recent 12 courses with jxb_id, sorted newest term first)
             try {
               var gList = (gradeJson.items || gradeJson.rows || []).filter(function(it) {
                 return it && it.jxb_id && it.xnm && it.xqm;
+              }).sort(function(a, b) {
+                var ay = parseInt(String(a.xnm || '0'), 10) || 0;
+                var by = parseInt(String(b.xnm || '0'), 10) || 0;
+                if (by !== ay) return by - ay;
+                var aq = parseInt(String(a.xqm || '0'), 10) || 0;
+                var bq = parseInt(String(b.xqm || '0'), 10) || 0;
+                return bq - aq;
               }).slice(0, 12);
               for (var gi = 0; gi < gList.length; gi++) {
                 var git = gList[gi];
@@ -969,6 +1003,21 @@ export function buildIncognitoWebViewSyncScript(
                 emptyClassroomOptionsHtml = await snapOptResp.text();
               }
               var snapXqh = (kbJson.kbList && kbJson.kbList[0] && kbJson.kbList[0].xqh_id) ? String(kbJson.kbList[0].xqh_id) : '';
+              if (!snapXqh && emptyClassroomOptionsHtml) {
+                try {
+                  var snapOptDoc = new DOMParser().parseFromString(emptyClassroomOptionsHtml, 'text/html');
+                  var snapCampusSel = snapOptDoc.querySelector('select#xqh_id, select[name="xqh_id"]');
+                  if (snapCampusSel && snapCampusSel.options) {
+                    for (var soi = 0; soi < snapCampusSel.options.length; soi++) {
+                      var soVal = String(snapCampusSel.options[soi].value || '').trim();
+                      if (soVal) {
+                        snapXqh = soVal;
+                        break;
+                      }
+                    }
+                  }
+                } catch (e) {}
+              }
               var snapResp = await timedFetch(root + prefix + JW_PATHS.emptyClassroomQuery, {
                 method: 'POST',
                 credentials: 'include',
@@ -994,37 +1043,36 @@ export function buildIncognitoWebViewSyncScript(
             } catch (e) {}
           }
 
-          // Real HTTP-verified logout + web storage cleanup
-          // Use wfw /authserver/logout when under wfw so Path=/authserver CASTGC attaches and logs out cleanly
-          var logoutTargets = [root + prefix + '/logout'];
-          if (isWebVpn) logoutTargets.push(ORIGINS.wfw + '/logout');
+          // Real HTTP-verified sequential logout (jw -> cas -> wfw) + web storage cleanup
+          // Use redirect: 'manual' so 302s do not trigger cross-origin CORS failures, and run wfw/logout LAST
+          // so WFWSESSID stays alive while jw/logout and wfw/authserver/logout execute.
           var casLogoutUrl = (isWebVpn ? ORIGINS.wfw : ORIGINS.auth) + ORIGINS.authLogout;
+          var logoutSteps = [
+            { url: root + prefix + '/logout', isCas: false },
+            { url: casLogoutUrl, isCas: true }
+          ];
+          if (isWebVpn) {
+            logoutSteps.push({ url: ORIGINS.wfw + '/logout', isCas: false });
+          }
           var logoutAttempted = 0;
           var logoutSucceeded = 0;
           var failedEndpoints = [];
           var casLoggedOut = false;
 
-          for (var li = 0; li < logoutTargets.length; li++) {
+          for (var li = 0; li < logoutSteps.length; li++) {
+            var lStep = logoutSteps[li];
             logoutAttempted++;
             try {
-              var lr = await timedFetch(logoutTargets[li], { credentials: 'include' }, 8000);
-              if (lr.ok || (lr.status >= 300 && lr.status < 400)) logoutSucceeded++;
-              else failedEndpoints.push(stripUrlQuery(logoutTargets[li]) + ' (HTTP ' + lr.status + ')');
+              var lr = await timedFetch(lStep.url, { credentials: 'include', redirect: 'manual' }, 8000);
+              if (lr.ok || lr.type === 'opaqueredirect' || (lr.status >= 300 && lr.status < 400)) {
+                logoutSucceeded++;
+                if (lStep.isCas) casLoggedOut = true;
+              } else {
+                failedEndpoints.push(stripUrlQuery(lStep.url) + ' (HTTP ' + lr.status + ')');
+              }
             } catch (e) {
-              failedEndpoints.push(stripUrlQuery(logoutTargets[li]));
+              failedEndpoints.push(stripUrlQuery(lStep.url));
             }
-          }
-          logoutAttempted++;
-          try {
-            var casResp = await timedFetch(casLogoutUrl, { credentials: 'include' }, 8000);
-            if (casResp.ok || (casResp.status >= 300 && casResp.status < 400)) {
-              casLoggedOut = true;
-              logoutSucceeded++;
-            } else {
-              failedEndpoints.push(stripUrlQuery(casLogoutUrl) + ' (HTTP ' + casResp.status + ')');
-            }
-          } catch (e) {
-            failedEndpoints.push(stripUrlQuery(casLogoutUrl));
           }
 
           var storageCleaned = false;

@@ -28,16 +28,40 @@ public final class GdouNativeCoreRegistry: @unchecked Sendable {
     return handler != nil
   }
 
+  private final class OneShotCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var called = false
+    private let completion: GdouNativeCompletion
+
+    init(_ completion: @escaping GdouNativeCompletion) {
+      self.completion = completion
+    }
+
+    func finish(_ result: String) {
+      lock.lock()
+      if called {
+        lock.unlock()
+        return
+      }
+      called = true
+      lock.unlock()
+      completion(result)
+    }
+  }
+
   public func dispatch(action: String, payloadJson: String, completion: @escaping GdouNativeCompletion) {
     lock.lock()
     let current = handler
     lock.unlock()
 
+    let once = OneShotCompletion(completion)
     guard let current else {
-      completion("{\"ok\":false,\"error\":\"GdouNativeCore handler not registered\"}")
+      once.finish("{\"ok\":false,\"error\":\"GdouNativeCore handler not registered\"}")
       return
     }
-    current(action, payloadJson, completion)
+    current(action, payloadJson) { result in
+      once.finish(result)
+    }
   }
 }
 

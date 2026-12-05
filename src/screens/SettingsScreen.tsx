@@ -53,7 +53,7 @@ import {
   SIDESTORE_ADD_SOURCE_URL,
   UpdateCheckResult,
 } from '../services/updateService';
-import { COLORS } from '../theme/colors';
+import { AppColorPalette } from '../theme/colors';
 import { useAppTheme } from '../theme/ThemeContext';
 import {
   AppSettings,
@@ -96,7 +96,8 @@ export const SettingsScreen: React.FC<Props> = ({
   onSyncWidgetsNow,
   onPresentUpdateModal,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [refreshingCalendar, setRefreshingCalendar] = useState(false);
   const [termDateInput, setTermDateInput] = useState(settings.termStartDate);
   const [auditInfo, setAuditInfo] = useState<{
@@ -428,11 +429,11 @@ export const SettingsScreen: React.FC<Props> = ({
         <Text style={styles.headerSub}>海大课表 · 作息校历 · 隐私核验 · powered by 种果仁</Text>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* About Card: 海大课表 · powered by 种果仁 */}
         <View style={styles.aboutCard}>
           <View style={styles.aboutBadge}>
-            <Ionicons name="school" size={24} color={COLORS.white} />
+            <Ionicons name="school" size={24} color={colors.white} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.aboutAppName}>海大课表</Text>
@@ -461,7 +462,7 @@ export const SettingsScreen: React.FC<Props> = ({
         {IS_APPLE_OFFICIAL_STORE ? (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Ionicons name="checkmark-circle-outline" size={20} color={COLORS.oceanPrimary} />
+              <Ionicons name="checkmark-circle-outline" size={20} color={colors.oceanPrimary} />
               <Text style={styles.cardTitle}>
                 版本信息（{APP_DISTRIBUTION === 'testflight' ? 'TestFlight 官方测试版' : 'App Store 正式版'}）
               </Text>
@@ -477,7 +478,7 @@ export const SettingsScreen: React.FC<Props> = ({
                 style={[styles.updatePrimaryBtn, { marginTop: 10, flex: 0 }]}
                 onPress={() => void openIosInAppStoreSheet(IOS_APP_STORE_ID)}
               >
-                <Ionicons name="cloud-download-outline" size={16} color={COLORS.white} />
+                <Ionicons name="cloud-download-outline" size={16} color={colors.white} />
                 <Text style={styles.updatePrimaryBtnText}>应用内检查并更新</Text>
               </TouchableOpacity>
             ) : null}
@@ -485,7 +486,7 @@ export const SettingsScreen: React.FC<Props> = ({
         ) : (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Ionicons name="cloud-download-outline" size={20} color={COLORS.oceanPrimary} />
+              <Ionicons name="cloud-download-outline" size={20} color={colors.oceanPrimary} />
               <Text style={styles.cardTitle}>软件内自动更新（免跳出 App）</Text>
             </View>
             <Text style={styles.cardDesc}>
@@ -513,7 +514,7 @@ export const SettingsScreen: React.FC<Props> = ({
             {/* Current Version Concise Improvement Summary */}
             <View style={styles.currentChangelogBox}>
               <Text style={styles.currentChangelogTitle}>
-                ✨ v{APP_VERSION} 本次更新与改进简述
+                ✨ v{effectiveVersion} 本次更新与改进简述
               </Text>
               {getPlatformVersionHighlights(Platform.OS).map((line, i) => (
                 <Text key={i} style={styles.changelogBullet}>
@@ -532,9 +533,9 @@ export const SettingsScreen: React.FC<Props> = ({
                 disabled={checkingUpdate || downloadingMode !== null}
               >
                 {checkingUpdate ? (
-                  <ActivityIndicator size="small" color={COLORS.white} />
+                  <ActivityIndicator size="small" color={colors.white} />
                 ) : (
-                  <Ionicons name="refresh-outline" size={16} color={COLORS.white} />
+                  <Ionicons name="refresh-outline" size={16} color={colors.white} />
                 )}
                 <Text style={styles.updatePrimaryBtnText}>
                   {checkingUpdate ? '正在连接 GitHub...' : '检查新版本'}
@@ -545,7 +546,7 @@ export const SettingsScreen: React.FC<Props> = ({
                 style={styles.updateSecondaryBtn}
                 onPress={() => void handleOpenTrustedUrl(GITHUB_RELEASES_PAGE_URL)}
               >
-                <Ionicons name="open-outline" size={15} color={COLORS.oceanPrimary} />
+                <Ionicons name="open-outline" size={15} color={colors.oceanPrimary} />
                 <Text style={styles.updateSecondaryBtnText}>GitHub 发布页</Text>
               </TouchableOpacity>
             </View>
@@ -584,7 +585,7 @@ export const SettingsScreen: React.FC<Props> = ({
 
             {updateError && (
               <View style={styles.updateErrorBox}>
-                <Ionicons name="alert-circle-outline" size={16} color={COLORS.danger} />
+                <Ionicons name="alert-circle-outline" size={16} color={colors.danger} />
                 <Text style={styles.updateErrorText}>{updateError}</Text>
               </View>
             )}
@@ -599,7 +600,15 @@ export const SettingsScreen: React.FC<Props> = ({
                 <Text
                   style={[
                     styles.updateResultTitle,
-                    { color: updateResult.hasUpdate ? '#9A3412' : '#065F46' },
+                    {
+                      color: updateResult.hasUpdate
+                        ? isDark
+                          ? '#FDBA74'
+                          : '#9A3412'
+                        : isDark
+                          ? '#6EE7B7'
+                          : '#065F46',
+                    },
                   ]}
                 >
                   {updateResult.hasUpdate
@@ -636,7 +645,7 @@ export const SettingsScreen: React.FC<Props> = ({
                         onPress={() => void handleInAppOtaHotUpdate()}
                         disabled={downloadingMode !== null}
                       >
-                        <Ionicons name="flash" size={16} color={COLORS.white} />
+                        <Ionicons name="flash" size={16} color={colors.white} />
                         <Text style={styles.downloadReleaseBtnText}>
                           {Platform.OS === 'ios'
                             ? `软件内直接下载并热更新 v${updateResult.latestVersion}（免电脑·免重签）`
@@ -657,7 +666,7 @@ export const SettingsScreen: React.FC<Props> = ({
                       onPress={() => void handleInAppBinaryDownload()}
                       disabled={downloadingMode !== null}
                     >
-                      <Ionicons name="download-outline" size={16} color={COLORS.white} />
+                      <Ionicons name="download-outline" size={16} color={colors.white} />
                       <Text style={styles.downloadReleaseBtnText}>
                         {Platform.OS === 'ios'
                           ? `软件内直下 IPA 安装包并导入签名工具${
@@ -685,7 +694,7 @@ export const SettingsScreen: React.FC<Props> = ({
                             )
                           }
                         >
-                          <Ionicons name="sparkles-outline" size={13} color={COLORS.oceanPrimary} />
+                          <Ionicons name="sparkles-outline" size={13} color={colors.oceanPrimary} />
                           <Text style={styles.iosSchemePillText}>SideStore 直装</Text>
                         </TouchableOpacity>
 
@@ -698,7 +707,7 @@ export const SettingsScreen: React.FC<Props> = ({
                             )
                           }
                         >
-                          <Ionicons name="hammer-outline" size={13} color={COLORS.oceanPrimary} />
+                          <Ionicons name="hammer-outline" size={13} color={colors.oceanPrimary} />
                           <Text style={styles.iosSchemePillText}>巨魔 TrollStore</Text>
                         </TouchableOpacity>
 
@@ -711,7 +720,7 @@ export const SettingsScreen: React.FC<Props> = ({
                             )
                           }
                         >
-                          <Ionicons name="layers-outline" size={13} color={COLORS.oceanPrimary} />
+                          <Ionicons name="layers-outline" size={13} color={colors.oceanPrimary} />
                           <Text style={styles.iosSchemePillText}>AltStore 直装</Text>
                         </TouchableOpacity>
 
@@ -724,7 +733,7 @@ export const SettingsScreen: React.FC<Props> = ({
                             )
                           }
                         >
-                          <Ionicons name="cube-outline" size={13} color={COLORS.oceanPrimary} />
+                          <Ionicons name="cube-outline" size={13} color={colors.oceanPrimary} />
                           <Text style={styles.iosSchemePillText}>LiveContainer</Text>
                         </TouchableOpacity>
                       </View>
@@ -751,21 +760,21 @@ export const SettingsScreen: React.FC<Props> = ({
                     style={styles.iosSourceBtn}
                     onPress={() => void handleOpenCustomScheme(SIDESTORE_ADD_SOURCE_URL, 'SideStore')}
                   >
-                    <Ionicons name="add-circle-outline" size={14} color={COLORS.oceanPrimary} />
+                    <Ionicons name="add-circle-outline" size={14} color={colors.oceanPrimary} />
                     <Text style={styles.iosSourceBtnText}>SideStore 加源</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.iosSourceBtn}
                     onPress={() => void handleOpenFeatherSource()}
                   >
-                    <Ionicons name="add-circle-outline" size={14} color={COLORS.oceanPrimary} />
+                    <Ionicons name="add-circle-outline" size={14} color={colors.oceanPrimary} />
                     <Text style={styles.iosSourceBtnText}>Feather 加源</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.iosSourceBtn}
                     onPress={() => void handleShareIosSource()}
                   >
-                    <Ionicons name="copy-outline" size={14} color={COLORS.oceanPrimary} />
+                    <Ionicons name="copy-outline" size={14} color={colors.oceanPrimary} />
                     <Text style={styles.iosSourceBtnText}>复制源</Text>
                   </TouchableOpacity>
                 </View>
@@ -777,7 +786,7 @@ export const SettingsScreen: React.FC<Props> = ({
         {/* Desktop Widgets, Ongoing Notification & iOS Dynamic Island Card */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Ionicons name="apps-outline" size={20} color={COLORS.oceanPrimary} />
+            <Ionicons name="apps-outline" size={20} color={colors.oceanPrimary} />
             <Text style={styles.cardTitle}>
               {Platform.OS === 'ios'
                 ? '桌面小组件 (WidgetKit) 与灵动岛实时课表'
@@ -800,8 +809,8 @@ export const SettingsScreen: React.FC<Props> = ({
             <Switch
               value={settings.enableWidgetSync !== false}
               onValueChange={(val) => onUpdateSettings({ ...settings, enableWidgetSync: val })}
-              trackColor={{ false: COLORS.border, true: '#93C5FD' }}
-              thumbColor={settings.enableWidgetSync !== false ? COLORS.oceanPrimary : '#F1F5F9'}
+              trackColor={{ false: colors.border, true: isDark ? '#0369A1' : '#93C5FD' }}
+              thumbColor={settings.enableWidgetSync !== false ? colors.oceanPrimary : '#F1F5F9'}
             />
           </View>
 
@@ -818,8 +827,8 @@ export const SettingsScreen: React.FC<Props> = ({
                 onValueChange={(val) =>
                   onUpdateSettings({ ...settings, enableOngoingNotification: val })
                 }
-                trackColor={{ false: COLORS.border, true: '#93C5FD' }}
-                thumbColor={settings.enableOngoingNotification ? COLORS.oceanPrimary : '#F1F5F9'}
+                trackColor={{ false: colors.border, true: isDark ? '#0369A1' : '#93C5FD' }}
+                thumbColor={settings.enableOngoingNotification ? colors.oceanPrimary : '#F1F5F9'}
               />
             </View>
           ) : (
@@ -835,8 +844,8 @@ export const SettingsScreen: React.FC<Props> = ({
                 onValueChange={(val) =>
                   onUpdateSettings({ ...settings, enableLiveActivity: val })
                 }
-                trackColor={{ false: COLORS.border, true: '#93C5FD' }}
-                thumbColor={settings.enableLiveActivity ? COLORS.oceanPrimary : '#F1F5F9'}
+                trackColor={{ false: colors.border, true: isDark ? '#0369A1' : '#93C5FD' }}
+                thumbColor={settings.enableLiveActivity ? colors.oceanPrimary : '#F1F5F9'}
               />
             </View>
           )}
@@ -846,7 +855,7 @@ export const SettingsScreen: React.FC<Props> = ({
               style={[styles.updateSecondaryBtn, { marginTop: 10, height: 38 }]}
               onPress={onSyncWidgetsNow}
             >
-              <Ionicons name="refresh-outline" size={15} color={COLORS.oceanPrimary} />
+              <Ionicons name="refresh-outline" size={15} color={colors.oceanPrimary} />
               <Text style={styles.updateSecondaryBtnText}>立即推送刷新桌面小组件 / 实时状态</Text>
             </TouchableOpacity>
           )}
@@ -855,8 +864,8 @@ export const SettingsScreen: React.FC<Props> = ({
         {/* Privacy Zero-Retention Audit Card */}
         <View style={[styles.card, styles.auditCard]}>
           <View style={styles.cardHeader}>
-            <Ionicons name="shield-checkmark" size={20} color={COLORS.emerald} />
-            <Text style={[styles.cardTitle, { color: '#065F46' }]}>
+            <Ionicons name="shield-checkmark" size={20} color={colors.emerald} />
+            <Text style={[styles.cardTitle, { color: isDark ? '#6EE7B7' : '#065F46' }]}>
               账号密码「用完即删」实时核验
             </Text>
           </View>
@@ -885,8 +894,8 @@ export const SettingsScreen: React.FC<Props> = ({
                   {
                     color:
                       !auditInfo || auditInfo.credentialKeysFound.length === 0
-                        ? COLORS.emerald
-                        : COLORS.danger,
+                        ? colors.emerald
+                        : colors.danger,
                   },
                 ]}
               >
@@ -911,8 +920,8 @@ export const SettingsScreen: React.FC<Props> = ({
                       lastSyncReceipt.sessionLoggedOut &&
                       Boolean(lastSyncReceipt.storageCleaned) &&
                       Boolean(lastSyncReceipt.cookiesFlushed)
-                        ? COLORS.emerald
-                        : COLORS.coral,
+                        ? colors.emerald
+                        : colors.coral,
                     marginBottom: 4,
                   },
                 ]}
@@ -934,7 +943,7 @@ export const SettingsScreen: React.FC<Props> = ({
                 </Text>
               ))}
               {lastSyncReceipt.warnings && lastSyncReceipt.warnings.length > 0 && (
-                <Text style={[styles.receiptLine, { color: COLORS.coral, marginTop: 4 }]}>
+                <Text style={[styles.receiptLine, { color: colors.coral, marginTop: 4 }]}>
                   告警：{lastSyncReceipt.warnings.join('；')}
                 </Text>
               )}
@@ -943,12 +952,12 @@ export const SettingsScreen: React.FC<Props> = ({
 
           <View style={styles.auditBtns}>
             <TouchableOpacity style={styles.auditBtn} onPress={runPrivacyAudit}>
-              <Ionicons name="scan-outline" size={15} color="#065F46" />
+              <Ionicons name="scan-outline" size={15} color={isDark ? '#6EE7B7' : '#065F46'} />
               <Text style={styles.auditBtnText}>立即重新扫描本地存储</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.auditBtn} onPress={onOpenSync}>
-              <Ionicons name="sync-outline" size={15} color={COLORS.oceanPrimary} />
-              <Text style={[styles.auditBtnText, { color: COLORS.oceanPrimary }]}>重新无痕同步</Text>
+              <Ionicons name="sync-outline" size={15} color={colors.oceanPrimary} />
+              <Text style={[styles.auditBtnText, { color: colors.oceanPrimary }]}>重新无痕同步</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -956,7 +965,7 @@ export const SettingsScreen: React.FC<Props> = ({
         {/* Term Week 1 Start Date */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Ionicons name="calendar-number-outline" size={20} color={COLORS.oceanPrimary} />
+            <Ionicons name="calendar-number-outline" size={20} color={colors.oceanPrimary} />
             <Text style={styles.cardTitle}>学期第一周（周一）开学日期</Text>
           </View>
           <Text style={styles.cardDesc}>
@@ -968,7 +977,7 @@ export const SettingsScreen: React.FC<Props> = ({
               value={termDateInput}
               onChangeText={setTermDateInput}
               placeholder="YYYY-MM-DD"
-              placeholderTextColor={COLORS.textMuted}
+              placeholderTextColor={colors.textMuted}
             />
             <TouchableOpacity style={styles.saveDateBtn} onPress={handleSaveTermDate}>
               <Text style={styles.saveDateBtnText}>保存</Text>
@@ -981,7 +990,7 @@ export const SettingsScreen: React.FC<Props> = ({
             accessibilityRole="button"
             accessibilityLabel="刷新海大云端校历与节假日调休配置"
           >
-            <Ionicons name="cloud-download-outline" size={15} color={COLORS.oceanPrimary} />
+            <Ionicons name="cloud-download-outline" size={15} color={colors.oceanPrimary} />
             <Text style={styles.updateSecondaryBtnText}>
               {refreshingCalendar ? '正在拉取云端校历...' : '刷新云端海大校历与法定调休表（免发版）'}
             </Text>
@@ -991,7 +1000,7 @@ export const SettingsScreen: React.FC<Props> = ({
         {/* Campus Bell Schedule Presets + Custom Period Time Editor */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Ionicons name="time-outline" size={20} color={COLORS.oceanPrimary} />
+            <Ionicons name="time-outline" size={20} color={colors.oceanPrimary} />
             <Text style={styles.cardTitle}>校区作息时间表</Text>
           </View>
           <Text style={styles.cardDesc}>
@@ -1008,7 +1017,7 @@ export const SettingsScreen: React.FC<Props> = ({
                 onPress={() => handleSelectCampus(key)}
               >
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.presetTitle, selected && { color: COLORS.oceanPrimary }]}>
+                  <Text style={[styles.presetTitle, selected && { color: colors.oceanPrimary }]}>
                     {preset.label}
                   </Text>
                   <Text style={styles.presetDesc}>{preset.description}</Text>
@@ -1016,7 +1025,7 @@ export const SettingsScreen: React.FC<Props> = ({
                 <Ionicons
                   name={selected ? 'radio-button-on' : 'radio-button-off'}
                   size={20}
-                  color={selected ? COLORS.oceanPrimary : COLORS.textMuted}
+                  color={selected ? colors.oceanPrimary : colors.textMuted}
                 />
               </TouchableOpacity>
             );
@@ -1025,7 +1034,7 @@ export const SettingsScreen: React.FC<Props> = ({
           {settings.campusPreset === 'custom' && (
             <View style={[styles.presetRow, styles.presetRowActive]}>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.presetTitle, { color: COLORS.oceanPrimary }]}>
+                <Text style={[styles.presetTitle, { color: colors.oceanPrimary }]}>
                   当前：教务同步 / 自定义作息时间（{activePeriods.length} 节）
                 </Text>
                 <Text style={styles.presetDesc}>
@@ -1034,7 +1043,7 @@ export const SettingsScreen: React.FC<Props> = ({
                   {activePeriods[8]?.start}-{activePeriods[8]?.end}
                 </Text>
               </View>
-              <Ionicons name="radio-button-on" size={20} color={COLORS.oceanPrimary} />
+              <Ionicons name="radio-button-on" size={20} color={colors.oceanPrimary} />
             </View>
           )}
 
@@ -1052,14 +1061,17 @@ export const SettingsScreen: React.FC<Props> = ({
                 ))}
               </View>
               <TouchableOpacity
-                style={[styles.auditBtn, { marginTop: 10, borderColor: COLORS.oceanLight }]}
+                style={[
+                  styles.auditBtn,
+                  { marginTop: 10, borderColor: isDark ? colors.border : colors.oceanLight },
+                ]}
                 onPress={() => {
                   setDraftPeriods(activePeriods.map((p) => ({ ...p })));
                   setEditingPeriods(true);
                 }}
               >
-                <Ionicons name="create-outline" size={15} color={COLORS.oceanPrimary} />
-                <Text style={[styles.auditBtnText, { color: COLORS.oceanPrimary }]}>
+                <Ionicons name="create-outline" size={15} color={colors.oceanPrimary} />
+                <Text style={[styles.auditBtnText, { color: colors.oceanPrimary }]}>
                   自定义微调每节课起止时间
                 </Text>
               </TouchableOpacity>
@@ -1077,7 +1089,7 @@ export const SettingsScreen: React.FC<Props> = ({
                     value={p.start}
                     onChangeText={(v) => handleUpdateDraftPeriod(p.section, 'start', v)}
                     placeholder="08:10"
-                    placeholderTextColor={COLORS.textMuted}
+                    placeholderTextColor={colors.textMuted}
                     maxLength={5}
                   />
                   <Text style={styles.periodEditDash}>—</Text>
@@ -1086,7 +1098,7 @@ export const SettingsScreen: React.FC<Props> = ({
                     value={p.end}
                     onChangeText={(v) => handleUpdateDraftPeriod(p.section, 'end', v)}
                     placeholder="08:55"
-                    placeholderTextColor={COLORS.textMuted}
+                    placeholderTextColor={colors.textMuted}
                     maxLength={5}
                   />
                 </View>
@@ -1112,7 +1124,7 @@ export const SettingsScreen: React.FC<Props> = ({
         {/* Default Reminder Offsets */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <Ionicons name="notifications-outline" size={20} color={COLORS.coral} />
+            <Ionicons name="notifications-outline" size={20} color={colors.coral} />
             <Text style={styles.cardTitle}>默认提前提醒分钟数</Text>
           </View>
 
@@ -1121,27 +1133,33 @@ export const SettingsScreen: React.FC<Props> = ({
             value={settings.defaultCalendarReminderMinutes}
             options={[10, 15, 20, 30]}
             onSelect={(v) => onUpdateSettings({ ...settings, defaultCalendarReminderMinutes: v })}
+            styles={styles}
           />
           <OffsetSelector
             label="每日首课起床闹钟"
             value={settings.defaultWakeupMinutes}
             options={[30, 45, 60, 75]}
             onSelect={(v) => onUpdateSettings({ ...settings, defaultWakeupMinutes: v })}
+            styles={styles}
           />
           <OffsetSelector
             label="考前出发闹钟"
             value={settings.examAdvanceMinutes}
             options={[60, 90, 120]}
             onSelect={(v) => onUpdateSettings({ ...settings, examAdvanceMinutes: v })}
+            styles={styles}
           />
 
           {Platform.OS === 'android' && Number(Platform.Version) >= 31 && (
             <TouchableOpacity
-              style={[styles.auditBtn, { marginTop: 12, borderColor: COLORS.oceanLight }]}
+              style={[
+                styles.auditBtn,
+                { marginTop: 12, borderColor: isDark ? colors.border : colors.oceanLight },
+              ]}
               onPress={() => void openAndroidExactAlarmSettings()}
             >
-              <Ionicons name="alarm-outline" size={15} color={COLORS.oceanPrimary} />
-              <Text style={[styles.auditBtnText, { color: COLORS.oceanPrimary }]}>
+              <Ionicons name="alarm-outline" size={15} color={colors.oceanPrimary} />
+              <Text style={[styles.auditBtnText, { color: colors.oceanPrimary }]}>
                 检查 Android 12+ 精确闹钟权限
               </Text>
             </TouchableOpacity>
@@ -1150,12 +1168,12 @@ export const SettingsScreen: React.FC<Props> = ({
 
         {/* Danger Zone */}
         <TouchableOpacity style={styles.clearBtn} onPress={handleConfirmClear}>
-          <Ionicons name="trash-outline" size={18} color={COLORS.danger} />
+          <Ionicons name="trash-outline" size={18} color={colors.danger} />
           <Text style={styles.clearBtnText}>清空本地全部课表、情侣课表、考试、成绩与闹钟数据</Text>
         </TouchableOpacity>
 
         <View style={styles.footerAbout}>
-          <Text style={styles.footerTitle}>海大课表 v{APP_VERSION}</Text>
+          <Text style={styles.footerTitle}>海大课表 v{effectiveVersion}</Text>
           <Text style={styles.footerPowered}>powered by 种果仁</Text>
         </View>
       </ScrollView>
@@ -1168,7 +1186,8 @@ const OffsetSelector: React.FC<{
   value: number;
   options: number[];
   onSelect: (val: number) => void;
-}> = ({ label, value, options, onSelect }) => (
+  styles: ReturnType<typeof createStyles>;
+}> = ({ label, value, options, onSelect, styles }) => (
   <View style={styles.offsetBlock}>
     <Text style={styles.offsetLabel}>{label}</Text>
     <View style={styles.offsetRow}>
@@ -1187,670 +1206,684 @@ const OffsetSelector: React.FC<{
   </View>
 );
 
-const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: COLORS.bg,
-  },
-  header: {
-    backgroundColor: COLORS.oceanDeep,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 14,
-  },
-  headerTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  headerSub: {
-    fontSize: 12,
-    color: '#93C5FD',
-    marginTop: 3,
-  },
-  content: {
-    padding: 14,
-    paddingBottom: 34,
-    gap: 14,
-  },
-  aboutCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.oceanDeep,
-    borderRadius: 16,
-    padding: 16,
-    gap: 14,
-  },
-  aboutBadge: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: COLORS.oceanPrimary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  aboutAppName: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: COLORS.white,
-  },
-  aboutPowered: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#38BDF8',
-    marginTop: 2,
-  },
-  aboutDesc: {
-    fontSize: 11.5,
-    color: '#CBD5E1',
-    marginTop: 4,
-    lineHeight: 16,
-  },
-  footerAbout: {
-    alignItems: 'center',
-    paddingVertical: 10,
-    gap: 3,
-  },
-  footerTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.textSecondary,
-  },
-  footerPowered: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.oceanPrimary,
-  },
-  card: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  auditCard: {
-    backgroundColor: '#F0FDF4',
-    borderColor: '#BBF7D0',
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  cardDesc: {
-    fontSize: 12.5,
-    color: COLORS.textSecondary,
-    lineHeight: 18,
-    marginBottom: 10,
-  },
-  activeOtaBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    marginBottom: 10,
-    gap: 8,
-  },
-  activeOtaText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: '#065F46',
-  },
-  rollbackBtn: {
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: '#6EE7B7',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  rollbackBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#047857',
-  },
-  currentChangelogBox: {
-    backgroundColor: COLORS.oceanTint,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: COLORS.oceanLight,
-    padding: 10,
-    marginBottom: 10,
-    gap: 3,
-  },
-  currentChangelogTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-    marginBottom: 2,
-  },
-  changelogBullet: {
-    fontSize: 11.2,
-    color: COLORS.textSecondary,
-    lineHeight: 16,
-  },
-  progressBox: {
-    backgroundColor: COLORS.bg,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.oceanLight,
-    padding: 10,
-    marginTop: 10,
-    gap: 6,
-  },
-  progressHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  progressTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-    flex: 1,
-  },
-  progressCancel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.danger,
-  },
-  progressTrack: {
-    height: 8,
-    borderRadius: 999,
-    backgroundColor: '#E2E8F0',
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: COLORS.oceanPrimary,
-    borderRadius: 999,
-  },
-  progressMeta: {
-    fontSize: 11,
-    color: COLORS.textSecondary,
-    textAlign: 'right',
-    fontWeight: '600',
-  },
-  remoteSummaryLabel: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  otaHotUpdateBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.emerald,
-    borderRadius: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-    gap: 6,
-  },
-  iosDirectSchemeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 2,
-  },
-  iosSchemePill: {
-    width: '48%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.oceanLight,
-    borderRadius: 8,
-    paddingVertical: 7,
-    gap: 4,
-  },
-  iosSchemePillText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: COLORS.oceanPrimary,
-  },
-  auditDesc: {
-    fontSize: 12,
-    color: '#047857',
-    lineHeight: 18,
-    marginBottom: 10,
-  },
-  auditMetrics: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 10,
-  },
-  metricBox: {
-    flex: 1,
-    backgroundColor: COLORS.white,
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#DCFCE7',
-  },
-  metricValue: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: COLORS.oceanDeep,
-  },
-  metricLabel: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-    marginTop: 2,
-  },
-  receiptBox: {
-    backgroundColor: COLORS.white,
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: '#DCFCE7',
-    marginBottom: 10,
-  },
-  receiptTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#065F46',
-    marginBottom: 4,
-  },
-  receiptLine: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    lineHeight: 17,
-  },
-  auditBtns: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  auditBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.white,
-    borderRadius: 10,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-    gap: 5,
-  },
-  auditBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#065F46',
-  },
-  dateRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  dateInput: {
-    flex: 1,
-    height: 44,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    fontSize: 14,
-    color: COLORS.textPrimary,
-    backgroundColor: COLORS.bg,
-  },
-  saveDateBtn: {
-    backgroundColor: COLORS.oceanPrimary,
-    paddingHorizontal: 18,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  saveDateBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.borderLight,
-    backgroundColor: COLORS.bg,
-    marginTop: 8,
-    gap: 10,
-  },
-  presetRowActive: {
-    backgroundColor: COLORS.oceanTint,
-    borderColor: COLORS.oceanPrimary,
-  },
-  presetTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  presetDesc: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-  },
-  offsetBlock: {
-    marginTop: 10,
-  },
-  offsetLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textPrimary,
-    marginBottom: 6,
-  },
-  offsetRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  offsetChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  offsetChipActive: {
-    backgroundColor: COLORS.oceanLight,
-    borderColor: COLORS.oceanPrimary,
-  },
-  offsetChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  offsetChipTextActive: {
-    color: COLORS.oceanPrimary,
-  },
-  clearBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.dangerLight,
-    height: 46,
-    borderRadius: 12,
-    gap: 6,
-  },
-  clearBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.danger,
-  },
-  updateBtnRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  updatePrimaryBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.oceanPrimary,
-    borderRadius: 10,
-    paddingVertical: 10,
-    gap: 6,
-  },
-  updatePrimaryBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  updateSecondaryBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.oceanTint,
-    borderRadius: 10,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: COLORS.oceanLight,
-    gap: 5,
-  },
-  updateSecondaryBtnText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.oceanPrimary,
-  },
-  updateErrorBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: COLORS.dangerLight,
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 10,
-    gap: 6,
-  },
-  updateErrorText: {
-    flex: 1,
-    fontSize: 12,
-    color: COLORS.danger,
-    lineHeight: 17,
-  },
-  updateResultBox: {
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 10,
-    borderWidth: 1,
-  },
-  updateResultHighlight: {
-    backgroundColor: '#FFF7ED',
-    borderColor: '#FDBA74',
-  },
-  updateResultUpToDate: {
-    backgroundColor: '#F0FDF4',
-    borderColor: '#BBF7D0',
-  },
-  updateResultTitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    lineHeight: 18,
-  },
-  updateNotes: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    lineHeight: 16.5,
-  },
-  downloadReleaseBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.coral,
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    gap: 6,
-  },
-  downloadReleaseBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.white,
-    textAlign: 'center',
-    flexShrink: 1,
-  },
-  periodPreviewGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 10,
-  },
-  periodPreviewCell: {
-    width: '31%',
-    backgroundColor: COLORS.bg,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: COLORS.borderLight,
-    paddingVertical: 6,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-  },
-  periodPreviewSec: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  periodPreviewTime: {
-    fontSize: 10.5,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-  },
-  periodEditorWrap: {
-    marginTop: 10,
-    backgroundColor: COLORS.bg,
-    borderRadius: 12,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 6,
-  },
-  periodEditorHint: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    marginBottom: 4,
-  },
-  periodEditRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  periodEditLabel: {
-    width: 54,
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  periodEditInput: {
-    flex: 1,
-    height: 36,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    fontSize: 13,
-    color: COLORS.textPrimary,
-    textAlign: 'center',
-  },
-  periodEditDash: {
-    fontSize: 13,
-    color: COLORS.textMuted,
-    fontWeight: '700',
-  },
-  periodEditActions: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 8,
-  },
-  periodCancelBtn: {
-    flex: 1,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  periodCancelBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.textSecondary,
-  },
-  periodSaveBtn: {
-    flex: 2,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: COLORS.oceanPrimary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  periodSaveBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-  iosSourceBox: {
-    marginTop: 12,
-    backgroundColor: COLORS.bg,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.borderLight,
-    padding: 10,
-  },
-  iosSourceTitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  iosSourceDesc: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    lineHeight: 16,
-    marginTop: 3,
-  },
-  iosSourceUrl: {
-    fontSize: 11,
-    color: COLORS.oceanPrimary,
-    backgroundColor: COLORS.surface,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    marginTop: 6,
-  },
-  iosSourceBtnRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 8,
-  },
-  iosSourceBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.oceanLight,
-  },
-  iosSourceBtnText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: COLORS.oceanPrimary,
-  },
-  switchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 9,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: COLORS.borderLight,
-  },
-  switchTitle: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  switchSub: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-    lineHeight: 16,
-  },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: colors.bg,
+    },
+    header: {
+      backgroundColor: colors.oceanDeep,
+      paddingHorizontal: 16,
+      paddingTop: 12,
+      paddingBottom: 14,
+    },
+    headerTitle: {
+      fontSize: 20,
+      fontWeight: '700',
+      color: colors.white,
+    },
+    headerSub: {
+      fontSize: 12,
+      color: '#93C5FD',
+      marginTop: 3,
+    },
+    content: {
+      padding: 14,
+      paddingBottom: 34,
+      gap: 14,
+    },
+    aboutCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: colors.oceanDeep,
+      borderRadius: 16,
+      padding: 16,
+      gap: 14,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: colors.border,
+    },
+    aboutBadge: {
+      width: 48,
+      height: 48,
+      borderRadius: 14,
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    aboutAppName: {
+      fontSize: 18,
+      fontWeight: '800',
+      color: colors.white,
+    },
+    aboutPowered: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: '#38BDF8',
+      marginTop: 2,
+    },
+    aboutDesc: {
+      fontSize: 11.5,
+      color: '#CBD5E1',
+      marginTop: 4,
+      lineHeight: 16,
+    },
+    footerAbout: {
+      alignItems: 'center',
+      paddingVertical: 10,
+      gap: 3,
+    },
+    footerTitle: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    footerPowered: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.oceanPrimary,
+    },
+    card: {
+      backgroundColor: colors.surface,
+      borderRadius: 16,
+      padding: 15,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    auditCard: {
+      backgroundColor: isDark ? '#07241D' : '#F0FDF4',
+      borderColor: isDark ? '#065F46' : '#BBF7D0',
+    },
+    cardHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 8,
+    },
+    cardTitle: {
+      flex: 1,
+      fontSize: 15,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    cardDesc: {
+      fontSize: 12.5,
+      color: colors.textSecondary,
+      lineHeight: 18,
+      marginBottom: 10,
+    },
+    activeOtaBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: isDark ? '#064E3B' : '#ECFDF5',
+      borderWidth: 1,
+      borderColor: isDark ? '#10B981' : '#A7F3D0',
+      borderRadius: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      marginBottom: 10,
+      gap: 8,
+    },
+    activeOtaText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: isDark ? '#D1FAE5' : '#065F46',
+    },
+    rollbackBtn: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: isDark ? '#34D399' : '#6EE7B7',
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+    },
+    rollbackBtnText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDark ? '#6EE7B7' : '#047857',
+    },
+    currentChangelogBox: {
+      backgroundColor: colors.oceanTint,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: isDark ? colors.border : colors.oceanLight,
+      padding: 10,
+      marginBottom: 10,
+      gap: 3,
+    },
+    currentChangelogTitle: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? '#7DD3FC' : colors.oceanDeep,
+      marginBottom: 2,
+    },
+    changelogBullet: {
+      fontSize: 11.2,
+      color: colors.textSecondary,
+      lineHeight: 16,
+    },
+    progressBox: {
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: isDark ? colors.border : colors.oceanLight,
+      padding: 10,
+      marginTop: 10,
+      gap: 6,
+    },
+    progressHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    progressTitle: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+      flex: 1,
+    },
+    progressCancel: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.danger,
+    },
+    progressTrack: {
+      height: 8,
+      borderRadius: 999,
+      backgroundColor: colors.border,
+      overflow: 'hidden',
+    },
+    progressFill: {
+      height: '100%',
+      backgroundColor: colors.oceanPrimary,
+      borderRadius: 999,
+    },
+    progressMeta: {
+      fontSize: 11,
+      color: colors.textSecondary,
+      textAlign: 'right',
+      fontWeight: '600',
+    },
+    remoteSummaryLabel: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    otaHotUpdateBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#059669' : colors.emerald,
+      borderRadius: 10,
+      paddingVertical: 11,
+      paddingHorizontal: 12,
+      gap: 6,
+    },
+    iosDirectSchemeGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: 2,
+    },
+    iosSchemePill: {
+      width: '48%',
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: isDark ? colors.border : colors.oceanLight,
+      borderRadius: 8,
+      paddingVertical: 7,
+      gap: 4,
+    },
+    iosSchemePillText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: colors.oceanPrimary,
+    },
+    auditDesc: {
+      fontSize: 12,
+      color: isDark ? '#A7F3D0' : '#047857',
+      lineHeight: 18,
+      marginBottom: 10,
+    },
+    auditMetrics: {
+      flexDirection: 'row',
+      gap: 8,
+      marginBottom: 10,
+    },
+    metricBox: {
+      flex: 1,
+      backgroundColor: colors.surface,
+      borderRadius: 10,
+      paddingVertical: 10,
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: isDark ? '#065F46' : '#DCFCE7',
+    },
+    metricValue: {
+      fontSize: 16,
+      fontWeight: '800',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    metricLabel: {
+      fontSize: 11,
+      color: colors.textMuted,
+      marginTop: 2,
+    },
+    receiptBox: {
+      backgroundColor: colors.surface,
+      borderRadius: 10,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: isDark ? '#065F46' : '#DCFCE7',
+      marginBottom: 10,
+    },
+    receiptTitle: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? '#6EE7B7' : '#065F46',
+      marginBottom: 4,
+    },
+    receiptLine: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      lineHeight: 17,
+    },
+    auditBtns: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    auditBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      borderRadius: 10,
+      paddingVertical: 9,
+      paddingHorizontal: 8,
+      borderWidth: 1,
+      borderColor: isDark ? '#065F46' : '#A7F3D0',
+      gap: 5,
+    },
+    auditBtnText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: isDark ? '#6EE7B7' : '#065F46',
+      flexShrink: 1,
+    },
+    dateRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    dateInput: {
+      flex: 1,
+      height: 44,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      fontSize: 14,
+      color: colors.textPrimary,
+      backgroundColor: colors.surfaceElevated,
+    },
+    saveDateBtn: {
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      paddingHorizontal: 18,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    saveDateBtnText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: colors.white,
+    },
+    presetRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      padding: 12,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceElevated,
+      marginTop: 8,
+      gap: 10,
+    },
+    presetRowActive: {
+      backgroundColor: colors.oceanTint,
+      borderColor: colors.oceanPrimary,
+    },
+    presetTitle: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: colors.textPrimary,
+    },
+    presetDesc: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      marginTop: 2,
+    },
+    offsetBlock: {
+      marginTop: 10,
+    },
+    offsetLabel: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.textPrimary,
+      marginBottom: 6,
+    },
+    offsetRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    offsetChip: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    offsetChipActive: {
+      backgroundColor: colors.oceanLight,
+      borderColor: colors.oceanPrimary,
+    },
+    offsetChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    offsetChipTextActive: {
+      color: isDark ? '#E0F2FE' : colors.oceanPrimary,
+    },
+    clearBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.dangerLight,
+      minHeight: 46,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      borderRadius: 12,
+      borderWidth: isDark ? 1 : 0,
+      borderColor: isDark ? '#7F1D1D' : 'transparent',
+      gap: 6,
+    },
+    clearBtnText: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: colors.danger,
+      flexShrink: 1,
+    },
+    updateBtnRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    updatePrimaryBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      borderRadius: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 10,
+      gap: 6,
+    },
+    updatePrimaryBtnText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.white,
+    },
+    updateSecondaryBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.oceanTint,
+      borderRadius: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 10,
+      borderWidth: 1,
+      borderColor: isDark ? colors.border : colors.oceanLight,
+      gap: 5,
+    },
+    updateSecondaryBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: colors.oceanPrimary,
+      flexShrink: 1,
+    },
+    updateErrorBox: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      backgroundColor: colors.dangerLight,
+      borderRadius: 10,
+      padding: 10,
+      marginTop: 10,
+      gap: 6,
+    },
+    updateErrorText: {
+      flex: 1,
+      fontSize: 12,
+      color: colors.danger,
+      lineHeight: 17,
+    },
+    updateResultBox: {
+      borderRadius: 10,
+      padding: 10,
+      marginTop: 10,
+      borderWidth: 1,
+    },
+    updateResultHighlight: {
+      backgroundColor: isDark ? '#3A1C08' : '#FFF7ED',
+      borderColor: isDark ? '#9A3412' : '#FDBA74',
+    },
+    updateResultUpToDate: {
+      backgroundColor: isDark ? '#07241D' : '#F0FDF4',
+      borderColor: isDark ? '#065F46' : '#BBF7D0',
+    },
+    updateResultTitle: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      lineHeight: 18,
+    },
+    updateNotes: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      lineHeight: 16.5,
+    },
+    downloadReleaseBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#EA580C' : colors.coral,
+      borderRadius: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      gap: 6,
+    },
+    downloadReleaseBtnText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.white,
+      textAlign: 'center',
+      flexShrink: 1,
+    },
+    periodPreviewGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: 10,
+    },
+    periodPreviewCell: {
+      width: '31%',
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingVertical: 6,
+      paddingHorizontal: 6,
+      alignItems: 'center',
+    },
+    periodPreviewSec: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDark ? colors.oceanPrimary : colors.oceanDeep,
+    },
+    periodPreviewTime: {
+      fontSize: 10.5,
+      color: colors.textSecondary,
+      marginTop: 2,
+    },
+    periodEditorWrap: {
+      marginTop: 10,
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 12,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: 6,
+    },
+    periodEditorHint: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      marginBottom: 4,
+    },
+    periodEditRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    periodEditLabel: {
+      width: 54,
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    periodEditInput: {
+      flex: 1,
+      height: 36,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      fontSize: 13,
+      color: colors.textPrimary,
+      textAlign: 'center',
+    },
+    periodEditDash: {
+      fontSize: 13,
+      color: colors.textMuted,
+      fontWeight: '700',
+    },
+    periodEditActions: {
+      flexDirection: 'row',
+      gap: 8,
+      marginTop: 8,
+    },
+    periodCancelBtn: {
+      flex: 1,
+      height: 40,
+      borderRadius: 10,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    periodCancelBtnText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.textSecondary,
+    },
+    periodSaveBtn: {
+      flex: 2,
+      height: 40,
+      borderRadius: 10,
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    periodSaveBtnText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.white,
+    },
+    iosSourceBox: {
+      marginTop: 12,
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 10,
+    },
+    iosSourceTitle: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    iosSourceDesc: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      lineHeight: 16,
+      marginTop: 3,
+    },
+    iosSourceUrl: {
+      fontSize: 11,
+      color: colors.oceanPrimary,
+      backgroundColor: colors.surface,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 8,
+      paddingVertical: 6,
+      marginTop: 6,
+    },
+    iosSourceBtnRow: {
+      flexDirection: 'row',
+      gap: 8,
+      marginTop: 8,
+    },
+    iosSourceBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      height: 34,
+      borderRadius: 9,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: isDark ? colors.border : colors.oceanLight,
+    },
+    iosSourceBtnText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: colors.oceanPrimary,
+    },
+    switchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingVertical: 9,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.borderLight,
+    },
+    switchTitle: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: colors.textPrimary,
+    },
+    switchSub: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      marginTop: 2,
+      lineHeight: 16,
+    },
+  });

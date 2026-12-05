@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -12,9 +12,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DAY_FULL_LABELS } from '../constants/gdouTimetable';
 import { parseWeekExpression } from '../services/scheduleParser';
-import { COLORS, COURSE_PALETTE } from '../theme/colors';
+import { AppColorPalette } from '../theme/colors';
+import { useAppTheme } from '../theme/ThemeContext';
 import { CourseItem } from '../types/models';
 
 interface Props {
@@ -38,6 +40,9 @@ export const ManualCourseModal: React.FC<Props> = ({
   onClose,
   onSave,
 }) => {
+  const { colors, isDark, coursePalette } = useAppTheme();
+  const insets = useSafeAreaInsets();
+  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
   const [teacher, setTeacher] = useState('');
@@ -91,7 +96,7 @@ export const ManualCourseModal: React.FC<Props> = ({
       weekText: weekText.trim(),
       credit: '',
       classGroup: '',
-      colorIndex: hash % COURSE_PALETTE.length,
+      colorIndex: hash % coursePalette.length,
       isManual: true,
     };
 
@@ -108,11 +113,13 @@ export const ManualCourseModal: React.FC<Props> = ({
         style={styles.backdrop}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom + 12, 20) }]}>
           <View style={styles.header}>
-            <Text style={styles.title}>手动添加课程（支持同时间多节课）</Text>
+            <Text style={styles.title} numberOfLines={1}>
+              手动添加课程（支持同时间多节课）
+            </Text>
             <TouchableOpacity onPress={onClose} hitSlop={10}>
-              <Ionicons name="close-circle" size={26} color={COLORS.textMuted} />
+              <Ionicons name="close-circle" size={26} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
 
@@ -123,28 +130,28 @@ export const ManualCourseModal: React.FC<Props> = ({
               value={name}
               onChangeText={setName}
               placeholder="例如：海洋生态选修 / 旁听课 / 社团培训"
-              placeholderTextColor={COLORS.textMuted}
+              placeholderTextColor={colors.textMuted}
             />
 
             <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
+              <View style={styles.colItem}>
                 <Text style={styles.label}>上课教室</Text>
                 <TextInput
                   style={styles.input}
                   value={location}
                   onChangeText={setLocation}
                   placeholder="例如：钟海楼02018"
-                  placeholderTextColor={COLORS.textMuted}
+                  placeholderTextColor={colors.textMuted}
                 />
               </View>
-              <View style={{ flex: 1 }}>
+              <View style={styles.colItem}>
                 <Text style={styles.label}>授课教师</Text>
                 <TextInput
                   style={styles.input}
                   value={teacher}
                   onChangeText={setTeacher}
                   placeholder="选填"
-                  placeholderTextColor={COLORS.textMuted}
+                  placeholderTextColor={colors.textMuted}
                 />
               </View>
             </View>
@@ -169,7 +176,7 @@ export const ManualCourseModal: React.FC<Props> = ({
             </View>
 
             <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
+              <View style={styles.colItem}>
                 <Text style={styles.label}>开始节次 (1-16)</Text>
                 <TextInput
                   style={styles.input}
@@ -179,7 +186,7 @@ export const ManualCourseModal: React.FC<Props> = ({
                   maxLength={2}
                 />
               </View>
-              <View style={{ flex: 1 }}>
+              <View style={styles.colItem}>
                 <Text style={styles.label}>结束节次 (1-16)</Text>
                 <TextInput
                   style={styles.input}
@@ -197,7 +204,7 @@ export const ManualCourseModal: React.FC<Props> = ({
               value={weekText}
               onChangeText={setWeekText}
               placeholder="例如 1-16周 或 1-15周(单)"
-              placeholderTextColor={COLORS.textMuted}
+              placeholderTextColor={colors.textMuted}
             />
             <View style={styles.presetRow}>
               {WEEK_PRESETS.map((preset) => (
@@ -219,8 +226,10 @@ export const ManualCourseModal: React.FC<Props> = ({
             </View>
 
             <TouchableOpacity style={styles.saveBtn} onPress={handleConfirm}>
-              <Ionicons name="checkmark-circle" size={18} color={COLORS.white} />
-              <Text style={styles.saveBtnText}>保存到我的课表</Text>
+              <Ionicons name="checkmark-circle" size={18} color={colors.white} />
+              <Text style={styles.saveBtnText} numberOfLines={1}>
+                保存到我的课表
+              </Text>
             </TouchableOpacity>
           </ScrollView>
         </View>
@@ -229,116 +238,127 @@ export const ManualCourseModal: React.FC<Props> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    justifyContent: 'flex-end',
-  },
-  sheet: {
-    backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    padding: 18,
-    paddingBottom: Platform.OS === 'ios' ? 32 : 20,
-    maxHeight: '86%',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  title: {
-    fontSize: 16.5,
-    fontWeight: '700',
-    color: COLORS.oceanDeep,
-  },
-  body: {
-    gap: 10,
-  },
-  label: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  input: {
-    height: 42,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.bg,
-    paddingHorizontal: 12,
-    fontSize: 14,
-    color: COLORS.textPrimary,
-  },
-  twoCol: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  dayRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  dayChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  dayChipActive: {
-    backgroundColor: COLORS.oceanPrimary,
-    borderColor: COLORS.oceanPrimary,
-  },
-  dayChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.textSecondary,
-  },
-  dayChipTextActive: {
-    color: COLORS.white,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  presetChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: COLORS.bg,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  presetChipActive: {
-    backgroundColor: COLORS.oceanLight,
-    borderColor: COLORS.oceanPrimary,
-  },
-  presetChipText: {
-    fontSize: 11.5,
-    color: COLORS.textSecondary,
-    fontWeight: '600',
-  },
-  presetChipTextActive: {
-    color: COLORS.oceanPrimary,
-  },
-  saveBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.oceanPrimary,
-    height: 46,
-    borderRadius: 12,
-    marginTop: 6,
-    gap: 6,
-  },
-  saveBtnText: {
-    fontSize: 14.5,
-    fontWeight: '700',
-    color: COLORS.white,
-  },
-});
+const createStyles = (colors: AppColorPalette, isDark: boolean) =>
+  StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: isDark ? 'rgba(2, 6, 23, 0.72)' : 'rgba(15, 23, 42, 0.45)',
+      justifyContent: 'flex-end',
+    },
+    sheet: {
+      backgroundColor: colors.surface,
+      borderTopLeftRadius: 22,
+      borderTopRightRadius: 22,
+      borderTopWidth: isDark ? 1 : 0,
+      borderTopColor: colors.border,
+      padding: 18,
+      maxHeight: '86%',
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      marginBottom: 12,
+    },
+    title: {
+      flex: 1,
+      flexShrink: 1,
+      fontSize: 16.5,
+      fontWeight: '700',
+      color: isDark ? colors.textPrimary : colors.oceanDeep,
+    },
+    body: {
+      gap: 10,
+    },
+    label: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    input: {
+      height: 42,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceElevated,
+      paddingHorizontal: 12,
+      fontSize: 14,
+      color: colors.textPrimary,
+    },
+    twoCol: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    colItem: {
+      flex: 1,
+      minWidth: 0,
+    },
+    dayRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    dayChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 8,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    dayChipActive: {
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      borderColor: colors.oceanPrimary,
+    },
+    dayChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.textSecondary,
+    },
+    dayChipTextActive: {
+      color: colors.white,
+    },
+    presetRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    presetChip: {
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    presetChipActive: {
+      backgroundColor: colors.oceanLight,
+      borderColor: colors.oceanPrimary,
+    },
+    presetChipText: {
+      fontSize: 11.5,
+      color: colors.textSecondary,
+      fontWeight: '600',
+    },
+    presetChipTextActive: {
+      color: isDark ? '#E0F2FE' : colors.oceanPrimary,
+    },
+    saveBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? '#0284C7' : colors.oceanPrimary,
+      minHeight: 46,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+      marginTop: 6,
+      gap: 6,
+    },
+    saveBtnText: {
+      fontSize: 14.5,
+      fontWeight: '700',
+      color: colors.white,
+      flexShrink: 1,
+    },
+  });

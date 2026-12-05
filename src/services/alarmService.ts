@@ -342,20 +342,59 @@ async function rollbackNotifications(notificationIds: string[]): Promise<void> {
   );
 }
 
-async function cancelExistingByDedupeKey(
+function collectExistingByDedupeKeys(
   existingAlarms: AlarmRule[] | undefined,
-  dedupeKey: string
-): Promise<{ count: number; cancelledSystemIds: string[] }> {
-  if (!existingAlarms || existingAlarms.length === 0) {
-    return { count: 0, cancelledSystemIds: [] };
+  dedupeKeys: string[]
+): {
+  oldByDedupeKey: Map<string, AlarmRule[]>;
+  oldSystemIds: string[];
+  oldNotificationIds: string[];
+} {
+  const oldByDedupeKey = new Map<string, AlarmRule[]>();
+  if (!existingAlarms || existingAlarms.length === 0 || dedupeKeys.length === 0) {
+    return { oldByDedupeKey, oldSystemIds: [], oldNotificationIds: [] };
   }
-  const matched = existingAlarms.filter((a) => resolveAlarmDedupeKey(a) === dedupeKey);
-  const cancelledSystemIds: string[] = [];
-  for (const old of matched) {
-    if (old.systemAlarmId) cancelledSystemIds.push(old.systemAlarmId);
-    await cancelScheduledAlarm(old);
+  const keySet = new Set(dedupeKeys);
+  const oldSystemIds: string[] = [];
+  const oldNotificationIds: string[] = [];
+  for (const alarm of existingAlarms) {
+    const key = resolveAlarmDedupeKey(alarm);
+    if (!keySet.has(key)) continue;
+    const list = oldByDedupeKey.get(key) ?? [];
+    list.push(alarm);
+    oldByDedupeKey.set(key, list);
+    if (alarm.systemAlarmId) oldSystemIds.push(alarm.systemAlarmId);
+    if (alarm.notificationId) oldNotificationIds.push(alarm.notificationId);
   }
-  return { count: matched.length, cancelledSystemIds };
+  return { oldByDedupeKey, oldSystemIds, oldNotificationIds };
+}
+
+async function cancelSupersededAlarms(
+  oldByDedupeKey: Map<string, AlarmRule[]>,
+  replacedDedupeKeys: Iterable<string>,
+  options: { cancelSystemAlarms: boolean }
+): Promise<number> {
+  const notifIds: string[] = [];
+  const sysIds: string[] = [];
+  let replacedCount = 0;
+
+  for (const key of replacedDedupeKeys) {
+    const oldList = oldByDedupeKey.get(key);
+    if (!oldList || oldList.length === 0) continue;
+    replacedCount += oldList.length;
+    for (const old of oldList) {
+      if (old.notificationId) notifIds.push(old.notificationId);
+      if (options.cancelSystemAlarms && old.systemAlarmId) sysIds.push(old.systemAlarmId);
+    }
+  }
+
+  if (sysIds.length > 0 && Platform.OS === 'ios') {
+    await cancelSystemAlarmsByIds(sysIds);
+  }
+  if (notifIds.length > 0) {
+    await rollbackNotifications(notifIds);
+  }
+  return replacedCount;
 }
 
 /**
@@ -423,7 +462,8 @@ export async function createClassAlarm(
   const isFuture = triggerDate.getTime() > Date.now() + 2000;
   const dedupeKey = buildClassAlarmDedupeKey(course.id, week);
 
-  const { cancelledSystemIds } = await cancelExistingByDedupeKey(existingAlarms, dedupeKey);
+  // Collect superseded alarms without cancelling them until permissions & replacement succeed
+  const { oldByDedupeKey, oldSystemIds } = collectExistingByDedupeKeys(existingAlarms, [dedupeKey]);
 
   const hour = triggerDate.getHours();
   const minute = triggerDate.getMinutes();
@@ -434,6 +474,7 @@ export async function createClassAlarm(
   let systemAlarmId: string | undefined;
   let systemEngine: AlarmSystemEngine = 'notification';
   let fallbackReason: string | undefined;
+  let iosNativeCancelledOld = false;
 
   if (Platform.OS === 'android') {
     systemClockWritten = await setNativeAndroidSystemClockAlarm({
@@ -459,12 +500,17 @@ export async function createClassAlarm(
           isoWeekdays: isFuture ? undefined : [targetDayOfWeek],
         },
       ],
-      cancelledSystemIds
+      oldSystemIds
     );
-    if (sysRes.ok && sysRes.engine === 'ios_alarmkit') {
+    const iosClassId =
+      sysRes.alarmIds?.[0] ||
+      sysRes.scheduled?.find((s) => s.dedupeKey === dedupeKey)?.id ||
+      sysRes.scheduled?.[0]?.id;
+    if (sysRes.ok && sysRes.engine === 'ios_alarmkit' && iosClassId) {
       systemClockWritten = true;
       systemEngine = 'ios_alarmkit';
-      systemAlarmId = sysRes.alarmIds?.[0];
+      systemAlarmId = iosClassId;
+      iosNativeCancelledOld = true;
     } else if (sysRes.authStatus === 'denied') {
       throw new Error(
         sysRes.error || '未开启 iOS 系统闹钟权限，请在系统「设置 -> 海大课表 -> 闹钟」中允许后重试'
@@ -482,7 +528,7 @@ export async function createClassAlarm(
         body,
         triggerDate,
         !isFuture
-          ? { weeklyIsoWeekday: course.dayOfWeek, hour, minute }
+          ? { weeklyIsoWeekday: targetDayOfWeek, hour, minute }
           : undefined
       );
     } catch (notifErr) {
@@ -492,6 +538,15 @@ export async function createClassAlarm(
     }
   }
 
+  if (!systemAlarmId && !notificationId && !systemClockWritten) {
+    throw new Error('未能成功注册系统闹钟或提醒通知，请检查系统权限后重试');
+  }
+
+  // Only cancel superseded old notifications (and old iOS system IDs on fallback) after replacement succeeds
+  await cancelSupersededAlarms(oldByDedupeKey, [dedupeKey], {
+    cancelSystemAlarms: !iosNativeCancelledOld,
+  });
+
   return {
     id: `alarm-cls-${Date.now()}-${generateSecureHex(4)}`,
     dedupeKey,
@@ -500,7 +555,7 @@ export async function createClassAlarm(
     body,
     targetId: course.id,
     triggerIso: triggerDate.toISOString(),
-    weekday: course.dayOfWeek,
+    weekday: targetDayOfWeek,
     hour,
     minute,
     advanceMinutes,
@@ -546,7 +601,6 @@ export async function createWeeklyMorningWakeupAlarms(
   const nowMs = Date.now();
 
   let skippedPast = 0;
-  let replacedCount = 0;
   const tasks: {
     dayOfWeek: number;
     dedupeKey: string;
@@ -600,17 +654,16 @@ export async function createWeeklyMorningWakeupAlarms(
     };
   }
 
-  // Cancel any existing alarms for these dedupeKeys before creating fresh ones
-  const cancelledSystemIds: string[] = [];
-  for (const t of tasks) {
-    const res = await cancelExistingByDedupeKey(existingAlarms, t.dedupeKey);
-    replacedCount += res.count;
-    cancelledSystemIds.push(...res.cancelledSystemIds);
-  }
+  // Collect superseded alarms without cancelling before permissions & replacement succeed
+  const { oldByDedupeKey, oldSystemIds } = collectExistingByDedupeKeys(
+    existingAlarms,
+    tasks.map((t) => t.dedupeKey)
+  );
 
   let systemClockGroupsCount = 0;
   let systemEngine: AlarmSystemEngine = 'notification';
   let fallbackReason: string | undefined;
+  let iosNativeCancelledOld = false;
   const iosSystemIdByDedupeKey = new Map<string, string>();
 
   if (Platform.OS === 'android') {
@@ -669,16 +722,22 @@ export async function createWeeklyMorningWakeupAlarms(
       };
     });
 
-    const sysRes = await setSystemClockAlarmsBatch(iosSpecs, cancelledSystemIds);
+    const sysRes = await setSystemClockAlarmsBatch(iosSpecs, oldSystemIds);
     if (sysRes.ok && sysRes.engine === 'ios_alarmkit') {
       systemClockGroupsCount = sysRes.writtenCount;
       systemEngine = 'ios_alarmkit';
+      iosNativeCancelledOld = true;
       if (Array.isArray(sysRes.scheduled)) {
         for (const item of sysRes.scheduled) {
           if (item.dedupeKey && item.id) {
             iosSystemIdByDedupeKey.set(item.dedupeKey, item.id);
           }
         }
+      } else if (Array.isArray(sysRes.alarmIds) && sysRes.alarmIds.length === tasks.length) {
+        tasks.forEach((t, idx) => {
+          const id = sysRes.alarmIds?.[idx];
+          if (id) iosSystemIdByDedupeKey.set(t.dedupeKey, id);
+        });
       }
     } else if (sysRes.authStatus === 'denied') {
       throw new Error(
@@ -703,11 +762,13 @@ export async function createWeeklyMorningWakeupAlarms(
     }
   }
 
+  const androidClockConfirmed = Platform.OS === 'android' && systemClockGroupsCount > 0;
+
   const settled = await Promise.allSettled(
-    tasks.map(async (t) => {
+    tasks.map(async (t): Promise<AlarmRule | null> => {
       const iosAlarmId = iosSystemIdByDedupeKey.get(t.dedupeKey);
       let notificationId: string | undefined;
-      if (systemEngine !== 'ios_alarmkit' && canScheduleNotifications) {
+      if (!iosAlarmId && systemEngine !== 'ios_alarmkit' && canScheduleNotifications) {
         if (Platform.OS === 'android') {
           if (t.isFutureInWeek) {
             notificationId = await scheduleLocalAlarmNotification(t.title, t.body, t.triggerDate);
@@ -720,6 +781,14 @@ export async function createWeeklyMorningWakeupAlarms(
             minute: t.minute,
           });
         }
+      }
+
+      // Never return an enabled: true rule without an actual scheduled backing alarm
+      if (!iosAlarmId && !notificationId && !androidClockConfirmed) {
+        if (Platform.OS === 'android' && !t.isFutureInWeek && canScheduleNotifications) {
+          return null;
+        }
+        throw new Error(`未能为${DAY_FULL_LABELS[t.dayOfWeek - 1] ?? ''}注册系统闹钟或提醒通知`);
       }
 
       const rule: AlarmRule = {
@@ -739,7 +808,7 @@ export async function createWeeklyMorningWakeupAlarms(
         systemAlarmId: iosAlarmId,
         systemEngine: iosAlarmId
           ? 'ios_alarmkit'
-          : systemEngine === 'android_clock'
+          : androidClockConfirmed
             ? 'android_clock'
             : 'notification',
         repeatsWeekly: true,
@@ -753,16 +822,23 @@ export async function createWeeklyMorningWakeupAlarms(
   let firstError: unknown = null;
   for (const res of settled) {
     if (res.status === 'fulfilled') {
-      created.push(res.value);
+      if (res.value) created.push(res.value);
     } else {
       failed++;
       if (!firstError) firstError = res.reason;
     }
   }
 
-  if (tasks.length > 0 && created.length === 0 && systemClockGroupsCount === 0) {
+  if (tasks.length > 0 && created.length === 0 && systemClockGroupsCount === 0 && failed > 0) {
     throw firstError instanceof Error ? firstError : new Error('系统闹钟注册失败');
   }
+
+  // Cancel superseded old alarms ONLY for keys that succeeded
+  const replacedCount = await cancelSupersededAlarms(
+    oldByDedupeKey,
+    created.map((r) => resolveAlarmDedupeKey(r)),
+    { cancelSystemAlarms: !iosNativeCancelledOld }
+  );
 
   return {
     created,
@@ -778,8 +854,9 @@ export async function createWeeklyMorningWakeupAlarms(
 
 /**
  * Schedule exam alarms idempotently:
- * - Android: Writes pre-exam departure alarms directly to Android System Clock (`ACTION_SET_ALARM`)
- *   plus pre-exam & eve reminders.
+ * - Android: Writes pre-exam departure alarms directly to Android System Clock (`ACTION_SET_ALARM`
+ *   without `EXTRA_DAYS`) ONLY when the trigger is within the next 24 hours; exams further out and
+ *   eve reminders use exact-date `expo-notifications` so Android Clock never rings tomorrow or weekly.
  * - iOS 26+: Writes exact-date pre-exam departure & eve alarms directly into native iOS `AlarmKit`.
  * - iOS < 26 (or fallback): Schedules `defaultRingtone` notifications for eve (20:00) and pre-exam departure.
  */
@@ -799,8 +876,8 @@ export async function createExamAlarms(
 }> {
   const advanceMin = settings.examAdvanceMinutes || 90;
   const nowMs = Date.now();
+  const ONE_DAY_MS = 24 * 3600 * 1000;
   let skipped = 0;
-  let replacedCount = 0;
 
   interface ExamAlarmCandidate {
     exam: ExamItem;
@@ -820,6 +897,10 @@ export async function createExamAlarms(
       continue;
     }
     const examStart = parseExamIsoLocal(exam.startIso);
+    if (!Number.isFinite(examStart.getTime())) {
+      skipped++;
+      continue;
+    }
     const seatInfo = exam.seatNumber ? ` · 座位 ${exam.seatNumber}` : '';
 
     const eve = new Date(
@@ -870,38 +951,56 @@ export async function createExamAlarms(
     };
   }
 
-  const cancelledSystemIds: string[] = [];
-  for (const c of candidates) {
-    const res = await cancelExistingByDedupeKey(existingAlarms, c.dedupeKey);
-    replacedCount += res.count;
-    cancelledSystemIds.push(...res.cancelledSystemIds);
-  }
+  // Collect superseded alarms without cancelling before permissions & replacement succeed
+  const { oldByDedupeKey, oldSystemIds } = collectExistingByDedupeKeys(
+    existingAlarms,
+    candidates.map((c) => c.dedupeKey)
+  );
 
   let systemClockGroupsCount = 0;
   let systemEngine: AlarmSystemEngine = 'notification';
   let fallbackReason: string | undefined;
+  let exactAlarmHint: string | undefined;
+  let canScheduleNotifications = false;
+  let iosNativeCancelledOld = false;
   const iosSystemIdByDedupeKey = new Map<string, string>();
+  const androidClockWrittenKeys = new Set<string>();
 
   if (Platform.OS === 'android') {
-    const preCandidates = candidates.filter((c) => c.suffix === 'pre');
-    if (preCandidates.length > 0) {
-      const specs: SystemClockAlarmSpec[] = preCandidates.map((c) => {
-        const dow = c.triggerDate.getDay() === 0 ? 7 : c.triggerDate.getDay();
-        const isWithin7Days = c.triggerDate.getTime() - nowMs <= 7 * 24 * 3600 * 1000;
-        return {
-          hour: c.triggerDate.getHours(),
-          minute: c.triggerDate.getMinutes(),
-          isoWeekdays: isWithin7Days ? [dow] : undefined,
-          message: `考试：${c.exam.courseName} (${c.exam.location}${
-            c.exam.seatNumber ? ` 座位${c.exam.seatNumber}` : ''
-          })`,
-          skipUi: true,
-        };
-      });
+    const preCandidatesWithin24h = candidates.filter((c) => {
+      const deltaMs = c.triggerDate.getTime() - nowMs;
+      return c.suffix === 'pre' && deltaMs > 5000 && deltaMs <= ONE_DAY_MS;
+    });
+
+    try {
+      const perm = await ensureNotificationPermission();
+      exactAlarmHint = perm.exactAlarmHint;
+      canScheduleNotifications = true;
+    } catch (permErr) {
+      if (preCandidatesWithin24h.length === 0) {
+        throw permErr;
+      }
+    }
+
+    if (preCandidatesWithin24h.length > 0) {
+      const specs: SystemClockAlarmSpec[] = preCandidatesWithin24h.map((c) => ({
+        hour: c.triggerDate.getHours(),
+        minute: c.triggerDate.getMinutes(),
+        isoWeekdays: undefined, // One-shot within 24h; never set EXTRA_DAYS for exams
+        message: `考试：${c.exam.courseName} (${c.exam.location}${
+          c.exam.seatNumber ? ` 座位${c.exam.seatNumber}` : ''
+        })`,
+        skipUi: true,
+      }));
       const sysRes = await setSystemClockAlarmsBatch(specs);
       if (sysRes.ok) {
         systemClockGroupsCount = sysRes.writtenCount;
         systemEngine = 'android_clock';
+        for (const c of preCandidatesWithin24h) {
+          androidClockWrittenKeys.add(c.dedupeKey);
+        }
+      } else if (!canScheduleNotifications) {
+        await ensureNotificationPermission();
       }
     }
   } else if (Platform.OS === 'ios') {
@@ -918,46 +1017,49 @@ export async function createExamAlarms(
             })`
           : `明日考试：${c.exam.courseName} (${c.exam.startTimeText})`,
     }));
-    const sysRes = await setSystemClockAlarmsBatch(iosSpecs, cancelledSystemIds);
+    const sysRes = await setSystemClockAlarmsBatch(iosSpecs, oldSystemIds);
     if (sysRes.ok && sysRes.engine === 'ios_alarmkit') {
       systemClockGroupsCount = sysRes.writtenCount;
       systemEngine = 'ios_alarmkit';
+      iosNativeCancelledOld = true;
       if (Array.isArray(sysRes.scheduled)) {
         for (const item of sysRes.scheduled) {
           if (item.dedupeKey && item.id) {
             iosSystemIdByDedupeKey.set(item.dedupeKey, item.id);
           }
         }
+      } else if (Array.isArray(sysRes.alarmIds) && sysRes.alarmIds.length === candidates.length) {
+        candidates.forEach((c, idx) => {
+          const id = sysRes.alarmIds?.[idx];
+          if (id) iosSystemIdByDedupeKey.set(c.dedupeKey, id);
+        });
       }
     } else if (sysRes.authStatus === 'denied') {
       throw new Error(
         sysRes.error || '未开启 iOS 系统闹钟权限，请在系统「设置 -> 海大课表 -> 闹钟」中允许后重试'
       );
-    } else if (sysRes.error) {
-      fallbackReason = sysRes.error;
-    }
-  }
-
-  let exactAlarmHint: string | undefined;
-  let canScheduleNotifications = false;
-  if (systemEngine !== 'ios_alarmkit') {
-    try {
+    } else {
+      if (sysRes.error) fallbackReason = sysRes.error;
       const perm = await ensureNotificationPermission();
       exactAlarmHint = perm.exactAlarmHint;
       canScheduleNotifications = true;
-    } catch (permErr) {
-      if (systemClockGroupsCount === 0) {
-        throw permErr;
-      }
     }
+  } else {
+    const perm = await ensureNotificationPermission();
+    exactAlarmHint = perm.exactAlarmHint;
+    canScheduleNotifications = true;
   }
 
   const settled = await Promise.allSettled(
     candidates.map(async (c) => {
       const iosAlarmId = iosSystemIdByDedupeKey.get(c.dedupeKey);
+      const hasAndroidClock = Platform.OS === 'android' && androidClockWrittenKeys.has(c.dedupeKey);
       let notificationId: string | undefined;
       if (!iosAlarmId && canScheduleNotifications) {
         notificationId = await scheduleLocalAlarmNotification(c.title, c.body, c.triggerDate);
+      }
+      if (!iosAlarmId && !notificationId && !hasAndroidClock) {
+        throw new Error(`未能为《${c.exam.courseName}》注册考试提醒闹钟`);
       }
       const rule: AlarmRule = {
         id: `alarm-exam-${c.suffix}-${c.exam.id}-${Date.now()}-${generateSecureHex(3)}`,
@@ -976,7 +1078,7 @@ export async function createExamAlarms(
         systemAlarmId: iosAlarmId,
         systemEngine: iosAlarmId
           ? 'ios_alarmkit'
-          : systemEngine === 'android_clock' && c.suffix === 'pre'
+          : hasAndroidClock
             ? 'android_clock'
             : 'notification',
         repeatsWeekly: false,
@@ -1005,6 +1107,13 @@ export async function createExamAlarms(
     throw firstError instanceof Error ? firstError : new Error('系统考试闹钟注册失败');
   }
 
+  // Cancel superseded old alarms ONLY for keys that succeeded
+  const replacedCount = await cancelSupersededAlarms(
+    oldByDedupeKey,
+    created.map((r) => resolveAlarmDedupeKey(r)),
+    { cancelSystemAlarms: !iosNativeCancelledOld }
+  );
+
   return {
     created,
     systemClockGroupsCount,
@@ -1012,7 +1121,9 @@ export async function createExamAlarms(
     replacedCount,
     skipped,
     failed,
-    exactAlarmHint: systemClockGroupsCount > 0 ? undefined : exactAlarmHint,
+    exactAlarmHint: created.some((r) => r.systemEngine === 'notification')
+      ? exactAlarmHint
+      : undefined,
     fallbackReason,
   };
 }
@@ -1042,29 +1153,42 @@ export async function toggleAlarmEnabled(alarm: AlarmRule, enable: boolean): Pro
   }
 
   const triggerDate = new Date(alarm.triggerIso);
-  const isFuture = triggerDate.getTime() > Date.now() + 2000;
-  const shouldRepeatWeekly = alarm.repeatsWeekly === true || (alarm.kind === 'morning_wakeup' && !isFuture);
+  const triggerTime = triggerDate.getTime();
+  const isFuture = Number.isFinite(triggerTime) && triggerTime > Date.now() + 2000;
+  const shouldRepeatWeekly =
+    alarm.kind !== 'exam' &&
+    (alarm.repeatsWeekly === true || (alarm.kind === 'morning_wakeup' && !isFuture));
+
+  if (!shouldRepeatWeekly && !isFuture) {
+    throw new Error('该提醒时间已过，无法重新开启，请重新生成或选择未来的日期');
+  }
+
+  const cleanMessage = alarm.title.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '') || alarm.title;
 
   if (Platform.OS === 'ios') {
-    const sysRes = await setSystemClockAlarmsBatch([
-      {
-        dedupeKey: resolveAlarmDedupeKey(alarm),
-        hour: alarm.hour,
-        minute: alarm.minute,
-        message: alarm.title.replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '') || alarm.title,
-        mode: !shouldRepeatWeekly && isFuture ? 'fixed' : 'relative',
-        triggerEpochMs: triggerDate.getTime(),
-        isoWeekdays: shouldRepeatWeekly || !isFuture ? [alarm.weekday] : undefined,
-      },
-    ]);
-    if (sysRes.ok && sysRes.engine === 'ios_alarmkit') {
+    const sysRes = await setSystemClockAlarmsBatch(
+      [
+        {
+          dedupeKey: resolveAlarmDedupeKey(alarm),
+          hour: alarm.hour,
+          minute: alarm.minute,
+          message: cleanMessage,
+          mode: shouldRepeatWeekly ? 'relative' : 'fixed',
+          triggerEpochMs: triggerTime,
+          isoWeekdays: shouldRepeatWeekly ? [alarm.weekday] : undefined,
+        },
+      ],
+      alarm.systemAlarmId ? [alarm.systemAlarmId] : undefined
+    );
+    const iosToggleId = sysRes.alarmIds?.[0] || sysRes.scheduled?.[0]?.id;
+    if (sysRes.ok && sysRes.engine === 'ios_alarmkit' && iosToggleId) {
       return {
         ...alarm,
         enabled: true,
         notificationId: undefined,
-        systemAlarmId: sysRes.alarmIds?.[0],
+        systemAlarmId: iosToggleId,
         systemEngine: 'ios_alarmkit',
-        repeatsWeekly: shouldRepeatWeekly || !isFuture,
+        repeatsWeekly: shouldRepeatWeekly,
       };
     }
     if (sysRes.authStatus === 'denied') {
@@ -1074,26 +1198,57 @@ export async function toggleAlarmEnabled(alarm: AlarmRule, enable: boolean): Pro
     }
   }
 
-  const notificationId = await scheduleLocalAlarmNotification(
-    alarm.title,
-    alarm.body,
-    triggerDate,
-    shouldRepeatWeekly
-      ? { weeklyIsoWeekday: alarm.weekday, hour: alarm.hour, minute: alarm.minute }
-      : undefined
-  );
+  let androidClockWritten = false;
+  if (Platform.OS === 'android' && (alarm.kind === 'class' || alarm.kind === 'morning_wakeup')) {
+    androidClockWritten = await setNativeAndroidSystemClockAlarm({
+      hour: alarm.hour,
+      minute: alarm.minute,
+      message: cleanMessage,
+      isoWeekdays: [alarm.weekday],
+      skipUi: true,
+    });
+  }
+
+  let notificationId: string | undefined;
+  try {
+    notificationId = await scheduleLocalAlarmNotification(
+      alarm.title,
+      alarm.body,
+      triggerDate,
+      shouldRepeatWeekly
+        ? { weeklyIsoWeekday: alarm.weekday, hour: alarm.hour, minute: alarm.minute }
+        : undefined
+    );
+  } catch (notifErr) {
+    if (!androidClockWritten) {
+      throw notifErr;
+    }
+  }
+
+  if (!notificationId && !androidClockWritten) {
+    throw new Error('重新开启闹钟失败，未能成功注册系统闹钟或提醒通知');
+  }
+
   return {
     ...alarm,
     enabled: true,
     notificationId,
-    systemEngine: 'notification',
+    systemAlarmId: undefined,
+    systemEngine: androidClockWritten ? 'android_clock' : 'notification',
     repeatsWeekly: shouldRepeatWeekly,
   };
 }
 
-export async function cancelAllScheduledAlarms(): Promise<void> {
+export async function cancelAllScheduledAlarms(alarms?: AlarmRule[]): Promise<void> {
   if (Platform.OS === 'ios') {
     await clearAllSystemAlarms();
+  }
+  if (Array.isArray(alarms)) {
+    const notifIds = alarms
+      .map((a) => a.notificationId)
+      .filter((id): id is string => Boolean(id && id.trim()));
+    await rollbackNotifications(notifIds);
+    return;
   }
   await Notifications.cancelAllScheduledNotificationsAsync();
 }
