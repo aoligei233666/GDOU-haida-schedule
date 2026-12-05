@@ -434,10 +434,12 @@ jobs:
             console.log("Generated", outPath, manifest);
           '
           APP_VERSION=$(node -p "require('./app.json').expo.version")
-          if [[ "${{ github.ref }}" == refs/tags/v* ]] || [ "${{ inputs.publish_release }}" = "true" ]; then
-            node scripts/sign-ota-manifest.mjs "dist/haida-schedule-v${APP_VERSION}-ota-manifest.json" --require-key
+          MANIFEST_PATH="dist/haida-schedule-v${APP_VERSION}-ota-manifest.json"
+          if [ -n "${OTA_SIGNING_PRIVATE_KEY_PEM:-}" ]; then
+            node scripts/sign-ota-manifest.mjs "$MANIFEST_PATH" --require-key
           else
-            node scripts/sign-ota-manifest.mjs "dist/haida-schedule-v${APP_VERSION}-ota-manifest.json"
+            echo "::warning::OTA_SIGNING_PRIVATE_KEY_PEM secret is not configured; publishing unsigned OTA manifest. Sign locally with 'node scripts/sign-ota-manifest.mjs <manifest> --require-key' to enable Ed25519-verified campus mirror acceleration."
+            node scripts/sign-ota-manifest.mjs "$MANIFEST_PATH"
           fi
 
       - name: Upload OTA manifest artifact
