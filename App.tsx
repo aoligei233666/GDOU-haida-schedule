@@ -614,17 +614,35 @@ function MainApp() {
   };
 
   const handleAddManualExam = (exam: ExamItem) => {
-    mutateAppData((prev) => ({
-      ...prev,
-      exams: [...prev.exams, exam],
-    }));
+    mutateAppData((prev) => {
+      const nextExams = [...prev.exams, exam];
+      const key = buildTermArchiveKey(prev.academicYear, prev.semesterCode);
+      const nextArchives = { ...(prev.termArchives ?? {}) };
+      if (nextArchives[key]) {
+        nextArchives[key] = { ...nextArchives[key], exams: nextExams };
+      }
+      return {
+        ...prev,
+        exams: nextExams,
+        termArchives: nextArchives,
+      };
+    });
   };
 
   const handleDeleteExam = (examId: string) => {
-    mutateAppData((prev) => ({
-      ...prev,
-      exams: prev.exams.filter((e) => e.id !== examId),
-    }));
+    mutateAppData((prev) => {
+      const nextExams = prev.exams.filter((e) => e.id !== examId);
+      const key = buildTermArchiveKey(prev.academicYear, prev.semesterCode);
+      const nextArchives = { ...(prev.termArchives ?? {}) };
+      if (nextArchives[key]) {
+        nextArchives[key] = { ...nextArchives[key], exams: nextExams };
+      }
+      return {
+        ...prev,
+        exams: nextExams,
+        termArchives: nextArchives,
+      };
+    });
   };
 
   const handleDismissScheduleDiff = () => {
@@ -872,6 +890,8 @@ const ThemedMainShell: React.FC<{
               onDismissScheduleDiff={onDismissScheduleDiff}
               onRequestEmptyClassroomQuery={onRequestEmptyClassroomQuery}
               onRequestCampusCourseSearch={onRequestCampusCourseSearch}
+              onDeleteExam={onDeleteExam}
+              onOpenExamsTab={() => onSelectTab('exams')}
               onHeaderColorChange={setScheduleTopColor}
             />
           </View>

@@ -19,6 +19,7 @@ interface Props {
   activeTermKey: string;
   termLabel: string;
   termArchives: TermArchiveSnapshot[];
+  examCountByWeek?: Record<number, number>;
   onSelectWeek: (week: number) => void;
   onSelectTermArchive: (termKey: string) => void;
   onClose: () => void;
@@ -32,6 +33,7 @@ export const WeekPickerModal: React.FC<Props> = ({
   activeTermKey,
   termLabel,
   termArchives,
+  examCountByWeek,
   onSelectWeek,
   onSelectTermArchive,
   onClose,
@@ -148,11 +150,13 @@ export const WeekPickerModal: React.FC<Props> = ({
                 {weeks.map((w) => {
                   const isSel = w === selectedWeek;
                   const isCur = w === currentWeek;
+                  const examCount = examCountByWeek?.[w] ?? 0;
+                  const hasExam = examCount > 0;
                   return (
                     <TouchableOpacity
                       key={w}
                       accessibilityRole="button"
-                      accessibilityLabel={`第${w}周${isCur ? '，本周' : ''}`}
+                      accessibilityLabel={`第${w}周${isCur ? '，本周' : ''}${hasExam ? `，有${examCount}场考试` : ''}`}
                       onPress={() => {
                         onSelectWeek(w);
                         onClose();
@@ -162,14 +166,22 @@ export const WeekPickerModal: React.FC<Props> = ({
                         {
                           backgroundColor: isSel
                             ? colors.oceanPrimary
-                            : isCur
-                              ? colors.oceanLight
-                              : colors.surfaceElevated,
+                            : hasExam
+                              ? isDark
+                                ? '#4C0519'
+                                : '#FFF1F2'
+                              : isCur
+                                ? colors.oceanLight
+                                : colors.surfaceElevated,
                           borderColor: isSel
                             ? colors.oceanPrimary
-                            : isCur
-                              ? colors.oceanPrimary
-                              : colors.border,
+                            : hasExam
+                              ? isDark
+                                ? '#FB7185'
+                                : '#E11D48'
+                              : isCur
+                                ? colors.oceanPrimary
+                                : colors.border,
                         },
                       ]}
                     >
@@ -179,28 +191,37 @@ export const WeekPickerModal: React.FC<Props> = ({
                           {
                             color: isSel
                               ? '#FFFFFF'
-                              : isCur
-                                ? colors.oceanPrimary
-                                : colors.textPrimary,
+                              : hasExam
+                                ? isDark
+                                  ? '#FFE4E6'
+                                  : '#9F1239'
+                                : isCur
+                                  ? colors.oceanPrimary
+                                  : colors.textPrimary,
                           },
                         ]}
                       >
                         第{w}周
                       </Text>
-                      {isCur && (
+                      {(isCur || hasExam) && (
                         <Text
                           style={[
                             styles.weekCurTag,
                             {
                               color: isSel
                                 ? '#E0F2FE'
-                                : isDark
-                                  ? '#7DD3FC'
-                                  : colors.oceanPrimary,
+                                : hasExam
+                                  ? isDark
+                                    ? '#FDA4AF'
+                                    : '#E11D48'
+                                  : isDark
+                                    ? '#7DD3FC'
+                                    : colors.oceanPrimary,
                             },
                           ]}
+                          numberOfLines={1}
                         >
-                          本周
+                          {isCur && hasExam ? `本周·${examCount}考` : hasExam ? `${examCount}场考` : '本周'}
                         </Text>
                       )}
                     </TouchableOpacity>

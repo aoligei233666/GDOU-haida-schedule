@@ -37,13 +37,27 @@ const assert = {
   },
 };
 import { lookupGdouBuildingGuide } from '../../src/constants/gdouBuildings';
-import { createDefaultSettings, getDefaultTermStartDateForTerm } from '../../src/constants/gdouTimetable';
+import {
+  CAMPUS_PRESETS,
+  createDefaultSettings,
+  getDefaultTermStartDateForTerm,
+} from '../../src/constants/gdouTimetable';
 import {
   getEffectiveCourseWallClockOccurrences,
   getEffectiveFirstClassPerDayInWeek,
   resolveEffectiveScheduleDate,
   setDynamicCalendarPresets,
 } from '../../src/services/academicCalendar';
+import {
+  buildExamWeeksSummary,
+  getExamsForDate,
+  mapTimeRangeToSections,
+  mergeExamsIntoTimetableSlots,
+  projectExamsForWeek,
+} from '../../src/services/examScheduleMapper';
+import { buildSchedulePosterHtml } from '../../src/services/schedulePosterBuilder';
+import { buildTimetableClusters } from '../../src/services/timetableCluster';
+import { buildNativeWidgetPayload } from '../../src/services/widgetPayloadBuilder';
 import {
   buildZeroRetentionBackupEnvelope,
   parseAndValidateBackupJson,
@@ -86,7 +100,7 @@ import {
   redactSensitiveStringValues,
 } from '../../src/services/zeroRetentionSanitizer';
 import { COURSE_PALETTE_DARK, DARK_COLORS, LIGHT_COLORS } from '../../src/theme/colors';
-import { CourseItem, GradeItem } from '../../src/types/models';
+import { CourseItem, ExamItem, GradeItem } from '../../src/types/models';
 
 export function runV2FeatureTests(allPluginSources: string): void {
   console.log('8d) Testing v2.0.0 P0–P3 features (holiday-aware calendar/alarms, Ed25519 OTA, Dark Mode, multi-term archive, DDL, transcript export, backup, deep links, remote calendar, buildings, modular arch)...');
@@ -456,5 +470,209 @@ export function runV2FeatureTests(allPluginSources: string): void {
     'v2.0.2: native plugins must include RCTReloadCommand OTA reload, Store compile guard, native theme override, monochrome Android notification icon, and thread-safe locks'
   );
 
-  console.log('   OK: All v2.0.0–v2.0.2 verification checks passed.');
+  // --- Home Schedule Exam Integration Checks ---
+  assert.deepEqual(
+    mapTimeRangeToSections(9 * 60, 11 * 60, CAMPUS_PRESETS.huguang_0810.periods),
+    { startSection: 2, endSection: 3 },
+    '09:00-11:00 on huguang_0810 must map cleanly to sections 2-3'
+  );
+  assert.deepEqual(
+    mapTimeRangeToSections(9 * 60, 11 * 60, CAMPUS_PRESETS.huguang_0800.periods),
+    { startSection: 2, endSection: 3 },
+    '09:00-11:00 on huguang_0800 must ignore 5-min tail overlap into section 4'
+  );
+  assert.deepEqual(
+    mapTimeRangeToSections(14 * 60 + 30, 16 * 60 + 30, CAMPUS_PRESETS.huguang_0810.periods),
+    { startSection: 5, endSection: 6 },
+    '14:30-16:30 afternoon exam must map strictly to sections 5-6'
+  );
+  assert.deepEqual(
+    mapTimeRangeToSections(19 * 60, 21 * 60, CAMPUS_PRESETS.yangjiang.periods),
+    { startSection: 9, endSection: 10 },
+    '19:00-21:00 evening exam on yangjiang must map to sections 9-10'
+  );
+  const lunchMapped = mapTimeRangeToSections(12 * 60 + 30, 13 * 60 + 30, CAMPUS_PRESETS.huguang_0810.periods);
+  assert.ok(
+    lunchMapped.startSection >= 1 && lunchMapped.endSection >= lunchMapped.startSection,
+    'Lunch-break fallback exam mapping must return valid section range'
+  );
+
+  // Term start 2026-03-02 (Week 1 Mon) -> Week 10 Mon = 2026-05-04, Week 10 Fri = 2026-05-08
+  const scheduleExams: ExamItem[] = [
+    {
+      id: 'ex-wk10-fri',
+      courseName: '海洋气象学',
+      courseCode: 'MET101',
+      examType: '期末考试',
+      dateText: '2026-05-08',
+      startTimeText: '08:10',
+      endTimeText: '09:45',
+      startIso: '2026-05-08T08:10:00',
+      endIso: '2026-05-08T09:45:00',
+      rawTimeText: '2026-05-08(08:10-09:45)',
+      location: '钟海楼03012',
+      seatNumber: '18',
+      campus: '湖光校区',
+      invigilator: '陈老师',
+    },
+    {
+      id: 'ex-wk17-tue',
+      courseName: '物理海洋学',
+      courseCode: 'OCN201',
+      examType: '期末考试',
+      dateText: '2026-06-23', // Week 17 Tue
+      startTimeText: '09:00',
+      endTimeText: '11:00',
+      startIso: '2026-06-23T09:00:00',
+      endIso: '2026-06-23T11:00:00',
+      rawTimeText: '2026-06-23(09:00-11:00)',
+      location: '主楼305',
+      seatNumber: '07',
+      campus: '湖光校区',
+      invigilator: '林老师',
+    },
+    {
+      id: 'ex-wk17-tue-conflict',
+      courseName: '高等数学（下）',
+      courseCode: 'MATH102',
+      examType: '补考',
+      dateText: '2026-06-23',
+      startTimeText: '10:00',
+      endTimeText: '12:00',
+      startIso: '2026-06-23T10:00:00',
+      endIso: '2026-06-23T12:00:00',
+      rawTimeText: '2026-06-23(10:00-12:00)',
+      location: '广学楼201',
+      seatNumber: '42',
+      campus: '湖光校区',
+      invigilator: '',
+    },
+    {
+      id: 'ex-tbd',
+      courseName: '待定时间测验',
+      courseCode: '',
+      examType: '期中考试',
+      dateText: '',
+      startTimeText: '',
+      endTimeText: '',
+      startIso: null,
+      endIso: null,
+      rawTimeText: '时间待公布',
+      location: '考场待公布',
+      seatNumber: '',
+      campus: '',
+      invigilator: '',
+    },
+  ];
+
+  const wk10Exams = projectExamsForWeek(
+    scheduleExams,
+    10,
+    springSettings.termStartDate,
+    CAMPUS_PRESETS.huguang_0810.periods,
+    new Date(2026, 4, 6, 8, 0)
+  );
+  assert.equal(wk10Exams.length, 1);
+  assert.equal(wk10Exams[0].dayOfWeek, 5);
+  assert.equal(wk10Exams[0].startSection, 1);
+  assert.equal(wk10Exams[0].endSection, 2);
+
+  // Merge exam overlapping current-week course on Fri 1-2 -> course absorbed cleanly into overlappedCourses
+  const wk10Clusters = buildTimetableClusters({
+    myCourses: [friCourse, tueCourse],
+    selectedWeek: 10,
+    showNonCurrentWeek: true,
+    viewMode: 'mine',
+  });
+  const wk10Merged = mergeExamsIntoTimetableSlots(wk10Clusters, wk10Exams);
+  assert.equal(wk10Merged.examSlots.length, 1);
+  assert.equal(wk10Merged.examSlots[0].overlappedCurrentCourseCount, 1);
+  assert.equal(wk10Merged.examSlots[0].overlappedCourses[0]?.id, 'c-fri-1');
+  assert.equal(wk10Merged.courseClusters.length, 1, 'Non-overlapping Tuesday course must remain in courseClusters');
+
+  // Week 17: tueCourse (weeks [9, 10]) is non-current-week (3-4节); exam conflict on Tue 2-3 & 3-4 -> ghost course absorbed without false conflict, 2 exams flagged hasExamConflict=true
+  const wk17Exams = projectExamsForWeek(
+    scheduleExams,
+    17,
+    springSettings.termStartDate,
+    CAMPUS_PRESETS.huguang_0810.periods,
+    new Date(2026, 5, 20, 8, 0)
+  );
+  assert.equal(wk17Exams.length, 2);
+  const wk17Clusters = buildTimetableClusters({
+    myCourses: [tueCourse],
+    selectedWeek: 17,
+    showNonCurrentWeek: true,
+    viewMode: 'mine',
+  });
+  const wk17Merged = mergeExamsIntoTimetableSlots(wk17Clusters, wk17Exams);
+  assert.equal(wk17Merged.examSlots.length, 1);
+  assert.equal(wk17Merged.examSlots[0].hasExamConflict, true, 'Overlapping 09:00-11:00 and 10:00-12:00 exams must flag hasExamConflict');
+  assert.equal(wk17Merged.examSlots[0].overlappedNonCurrentCourseCount, 1, 'Overlapping ghost course must attach quietly');
+  assert.equal(wk17Merged.courseClusters.length, 0, 'Ghost course covered by exam slot must not visually collide');
+
+  const summaryRes = buildExamWeeksSummary(
+    scheduleExams,
+    springSettings.termStartDate,
+    CAMPUS_PRESETS.huguang_0810.periods,
+    new Date(2026, 4, 6, 8, 0)
+  );
+  assert.equal(summaryRes.examCountByWeek[10], 1);
+  assert.equal(summaryRes.examCountByWeek[17], 2);
+  assert.equal(summaryRes.unscheduledCount, 1);
+  assert.equal(summaryRes.nearestUpcoming?.exam.id, 'ex-wk10-fri');
+
+  const exactDayExams = getExamsForDate(
+    scheduleExams,
+    new Date(2026, 4, 8, 9, 0),
+    springSettings.termStartDate,
+    CAMPUS_PRESETS.huguang_0810.periods,
+    new Date(2026, 4, 8, 8, 0)
+  );
+  assert.equal(exactDayExams.length, 1);
+  assert.equal(exactDayExams[0].exam.seatNumber, '18');
+
+  // HD Poster includes exam card when showExamsInSchedule=true and hides when false
+  const posterWithExam = buildSchedulePosterHtml({
+    courses: [tueCourse],
+    exams: scheduleExams,
+    coupleSchedule: null,
+    selectedWeek: 10,
+    termLabel: '2025-2026学年 第2学期',
+    viewMode: 'mine',
+    settings: { ...springSettings, showExamsInSchedule: true },
+  });
+  assert.ok(
+    posterWithExam.includes('"isExam":true') && posterWithExam.includes('座18'),
+    'HD Poster must include exam card and seat number when showExamsInSchedule is enabled'
+  );
+  const posterWithoutExam = buildSchedulePosterHtml({
+    courses: [tueCourse],
+    exams: scheduleExams,
+    coupleSchedule: null,
+    selectedWeek: 10,
+    termLabel: '2025-2026学年 第2学期',
+    viewMode: 'mine',
+    settings: { ...springSettings, showExamsInSchedule: false },
+  });
+  assert.ok(
+    !posterWithoutExam.includes('"isExam":true'),
+    'HD Poster must omit exam cards when showExamsInSchedule is disabled'
+  );
+
+  // Native widget payload surfaces today's exam live in todayItems & headline with zero credential leaks
+  const examDayWidget = buildNativeWidgetPayload(
+    [],
+    scheduleExams,
+    { ...springSettings, showExamsInSchedule: true },
+    '2025-2026学年 第2学期',
+    new Date(2026, 4, 8, 8, 30)
+  );
+  assert.equal(examDayWidget.state, 'ongoing');
+  assert.ok(examDayWidget.headline.includes('考试中') && examDayWidget.headline.includes('海洋气象学'));
+  assert.equal(examDayWidget.todayItems.length, 1);
+  assert.ok(examDayWidget.todayItems[0].name.includes('[考试]') && examDayWidget.todayItems[0].location.includes('座18'));
+  assert.deepEqual(findForbiddenCredentialKeys(examDayWidget), []);
+
+  console.log('   OK: All v2.0.0–v2.0.2 & home schedule exam integration checks passed.');
 }

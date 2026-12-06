@@ -334,6 +334,7 @@ export interface AppSettings {
   defaultWakeupMinutes: number;
   examAdvanceMinutes: number;
   showNonCurrentWeekCourses: boolean;
+  showExamsInSchedule?: boolean;
   highlightCoupleFreeSlots: boolean;
   appearance: ScheduleAppearanceSettings;
   calendarOverrides: CalendarDayOverride[];

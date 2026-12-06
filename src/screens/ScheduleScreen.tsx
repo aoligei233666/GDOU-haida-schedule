@@ -17,6 +17,7 @@ import { CampusCourseSearchModal } from '../components/CampusCourseSearchModal';
 import { CoupleScheduleModal } from '../components/CoupleScheduleModal';
 import { CourseDetailModal } from '../components/CourseDetailModal';
 import { EmptyClassroomModal } from '../components/EmptyClassroomModal';
+import { ActiveExamModalPayload, ExamDetailModal } from '../components/ExamDetailModal';
 import { ManualCourseModal } from '../components/ManualCourseModal';
 import { ScheduleAppearanceModal } from '../components/ScheduleAppearanceModal';
 import { ScheduleDiffModal } from '../components/ScheduleDiffModal';
@@ -38,6 +39,14 @@ import {
 } from '../services/alarmService';
 import { openSystemClockOrGuide, showAlarmErrorAlert } from '../services/alarmUiHelper';
 import { syncAllCoursesToCalendar } from '../services/calendarService';
+import {
+  buildExamWeeksSummary,
+  getExamsForDate,
+  getShortExamBadgeLabel,
+  mergeExamsIntoTimetableSlots,
+  projectExamsForWeek,
+  TimetableExamSlot,
+} from '../services/examScheduleMapper';
 import { resolveWallpaperDisplayUri } from '../services/nativeWidgetBridge';
 import {
   computeTermWeek,
@@ -109,6 +118,26 @@ const COUPLE_TOGETHER_THEME_DARK = {
   subtext: '#FDA4AF',
 };
 
+const EXAM_CARD_THEME = {
+  bg: '#FFF1F2',
+  border: '#E11D48',
+  outline: '#FECDD3',
+  text: '#881337',
+  subtext: '#BE123C',
+  badgeBg: '#E11D48',
+  pastBadgeBg: '#64748B',
+};
+
+const EXAM_CARD_THEME_DARK = {
+  bg: '#4C0519',
+  border: '#FB7185',
+  outline: '#881337',
+  text: '#FFE4E6',
+  subtext: '#FDA4AF',
+  badgeBg: '#E11D48',
+  pastBadgeBg: '#475569',
+};
+
 interface Props {
   courses: CourseItem[];
   exams: ExamItem[];
@@ -135,6 +164,8 @@ interface Props {
   onDismissScheduleDiff: () => void;
   onRequestEmptyClassroomQuery: (params: EmptyClassroomQueryParams) => void;
   onRequestCampusCourseSearch: (query: CampusCourseSearchQuery) => void;
+  onDeleteExam?: (examId: string) => void;
+  onOpenExamsTab?: () => void;
   onHeaderColorChange?: (color: string | null) => void;
 }
 
@@ -164,6 +195,8 @@ export const ScheduleScreen: React.FC<Props> = ({
   onDismissScheduleDiff,
   onRequestEmptyClassroomQuery,
   onRequestCampusCourseSearch,
+  onDeleteExam,
+  onOpenExamsTab,
   onHeaderColorChange,
 }) => {
   const { colors, coursePalette, isDark } = useAppTheme();
@@ -175,6 +208,8 @@ export const ScheduleScreen: React.FC<Props> = ({
   const [selectedWeek, setSelectedWeek] = useState<number>(currentWeek);
   const [viewMode, setViewMode] = useState<ScheduleViewMode>('mine');
   const [activeModalCourses, setActiveModalCourses] = useState<CourseItem[]>([]);
+  const [activeExamModalPayload, setActiveExamModalPayload] =
+    useState<ActiveExamModalPayload | null>(null);
   const [weekPickerOpen, setWeekPickerOpen] = useState(false);
   const [coupleModalOpen, setCoupleModalOpen] = useState(false);
   const totalWeeksRef = useRef(settings.totalWeeks);
@@ -249,14 +284,37 @@ export const ScheduleScreen: React.FC<Props> = ({
   const partnerName = coupleSchedule?.partnerName || 'TA';
   const partnerCourses = coupleSchedule?.courses ?? [];
   const showNonCurrentWeek = settings.showNonCurrentWeekCourses !== false;
+  const showExamsInSchedule = settings.showExamsInSchedule !== false;
 
   const periods = useMemo(() => getActivePeriods(settings), [settings]);
+  const examWeeksSummary = useMemo(
+    () => buildExamWeeksSummary(exams, settings.termStartDate, periods),
+    [exams, settings.termStartDate, periods]
+  );
+  const weekExams = useMemo(
+    () =>
+      showExamsInSchedule && viewMode !== 'partner'
+        ? projectExamsForWeek(exams, selectedWeek, settings.termStartDate, periods)
+        : [],
+    [exams, selectedWeek, settings.termStartDate, periods, showExamsInSchedule, viewMode]
+  );
+  const dayExamCounts = useMemo(() => {
+    const counts = [0, 0, 0, 0, 0, 0, 0];
+    for (const pe of weekExams) {
+      if (pe.dayOfWeek >= 1 && pe.dayOfWeek <= 7) {
+        counts[pe.dayOfWeek - 1] += 1;
+      }
+    }
+    return counts;
+  }, [weekExams]);
+
   const visibleSections = useMemo(() => {
     const allCourses = [...courses, ...partnerCourses];
     const maxCourseSec = allCourses.reduce((acc, c) => Math.max(acc, c.endSection || 0), 0);
+    const maxExamSec = weekExams.reduce((acc, e) => Math.max(acc, e.endSection || 0), 0);
     const maxPeriodSec = periods.reduce((acc, p) => Math.max(acc, p.section || 0), 0);
-    return Math.max(MIN_VISIBLE_SECTIONS, maxCourseSec, maxPeriodSec);
-  }, [courses, partnerCourses, periods]);
+    return Math.max(MIN_VISIBLE_SECTIONS, maxCourseSec, maxExamSec, maxPeriodSec);
+  }, [courses, partnerCourses, weekExams, periods]);
 
   const todayDow = getTodayDayOfWeek();
   const isCompactPhone = screenWidth < 385;
@@ -350,6 +408,11 @@ export const ScheduleScreen: React.FC<Props> = ({
     [effectiveWeekMyCourses, effectiveWeekPartnerCourses, selectedWeek, showNonCurrentWeek, viewMode]
   );
 
+  const { courseClusters, examSlots } = useMemo(
+    () => mergeExamsIntoTimetableSlots(clusters, weekExams),
+    [clusters, weekExams]
+  );
+
   const coupleInsights = useMemo(() => {
     if (!coupleSchedule) return null;
     return computeCoupleScheduleInsights({
@@ -394,10 +457,25 @@ export const ScheduleScreen: React.FC<Props> = ({
   }, [courses, partnerCourses, viewMode, settings]);
   const todayCourses = todayResolvedData.courses;
 
+  const todayExams = useMemo(
+    () =>
+      showExamsInSchedule && viewMode !== 'partner'
+        ? getExamsForDate(exams, new Date(), settings.termStartDate, periods)
+        : [],
+    [exams, settings.termStartDate, periods, showExamsInSchedule, viewMode]
+  );
+
   const handleToggleNonCurrentWeek = () => {
     onUpdateSettings({
       ...settings,
       showNonCurrentWeekCourses: !showNonCurrentWeek,
+    });
+  };
+
+  const handleToggleShowExams = () => {
+    onUpdateSettings({
+      ...settings,
+      showExamsInSchedule: !showExamsInSchedule,
     });
   };
 
@@ -804,7 +882,129 @@ export const ScheduleScreen: React.FC<Props> = ({
     );
   };
 
-  const hasAnyCourses = courses.length > 0 || Boolean(coupleSchedule);
+  const renderExamSlotCard = (slot: TimetableExamSlot) => {
+    const { primaryExam, exams: slotExams, startSection, endSection, dayOfWeek } = slot;
+    const spanCount = Math.max(1, endSection - startSection + 1);
+    const top = (startSection - 1) * ROW_HEIGHT + 2;
+    const height = spanCount * ROW_HEIGHT - 4;
+    const left = (dayOfWeek - 1) * colWidth + 2;
+    const width = colWidth - 4;
+
+    const theme = isDark ? EXAM_CARD_THEME_DARK : EXAM_CARD_THEME;
+    const isAllPast = slotExams.every((item) => item.countdown.status === 'past');
+    const shortType = getShortExamBadgeLabel(primaryExam.exam.examType);
+    const badgeBg = slot.hasExamConflict
+      ? COLORS.danger
+      : isAllPast
+        ? theme.pastBadgeBg
+        : theme.badgeBg;
+    const badgeLabel = slot.hasExamConflict
+      ? `冲突·${slotExams.length}考`
+      : slotExams.length > 1
+        ? `考×${slotExams.length}`
+        : isAllPast
+          ? `已考`
+          : viewMode === 'couple'
+            ? `我·${shortType}`
+            : shortType;
+
+    const roomSeatLine = `@${primaryExam.exam.location}${
+      primaryExam.exam.seatNumber ? ` 座${primaryExam.exam.seatNumber}` : ''
+    }`;
+    const footerHint =
+      slotExams.length > 1
+        ? `+${slotExams[1].exam.courseName}`
+        : slot.overlappedCurrentCourseCount > 0
+          ? `原课+${slot.overlappedCurrentCourseCount}`
+          : slot.overlappedNonCurrentCourseCount > 0
+            ? '含他周'
+            : null;
+    const nameLines = spanCount >= 3 ? 3 : footerHint ? 1 : 2;
+
+    return (
+      <TouchableOpacity
+        key={slot.id}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel={`考试 ${primaryExam.exam.courseName} ${primaryExam.startText}至${primaryExam.endText} ${primaryExam.exam.location}`}
+        onPress={() =>
+          setActiveExamModalPayload({
+            exams: slotExams,
+            overlappedCourses: slot.overlappedCourses,
+          })
+        }
+        style={[
+          styles.courseCard,
+          styles.examGridCard,
+          slot.hasExamConflict && styles.courseCardStacked,
+          {
+            top,
+            left,
+            width,
+            height,
+            backgroundColor: theme.bg,
+            borderColor: theme.outline,
+            borderLeftColor: theme.border,
+            opacity: isAllPast ? 0.72 : Math.min(1, (appearance.cardOpacity ?? 0.94) + 0.04),
+          },
+        ]}
+      >
+        <View style={[styles.inlineTopBadge, { backgroundColor: badgeBg }]}>
+          <Text
+            style={[styles.inlineTopBadgeText, { color: COLORS.white }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.08}
+          >
+            {badgeLabel}
+          </Text>
+        </View>
+
+        <Text
+          style={[styles.cardName, { color: theme.text }]}
+          numberOfLines={nameLines}
+          maxFontSizeMultiplier={1.12}
+        >
+          {primaryExam.exam.courseName}
+        </Text>
+
+        <Text
+          style={[styles.examCardTime, { color: theme.subtext }]}
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.05}
+        >
+          {primaryExam.startText}-{primaryExam.endText}
+        </Text>
+
+        <Text
+          style={[styles.cardRoom, { color: theme.subtext }]}
+          numberOfLines={spanCount >= 3 ? 2 : 1}
+          maxFontSizeMultiplier={1.08}
+        >
+          {roomSeatLine}
+        </Text>
+
+        {footerHint && spanCount >= 2 && (
+          <View
+            style={[
+              styles.examFooterPill,
+              isDark && { backgroundColor: 'rgba(255, 228, 230, 0.14)' },
+            ]}
+          >
+            <Text
+              style={[styles.examFooterText, { color: theme.text }]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.05}
+            >
+              {footerHint}
+            </Text>
+          </View>
+        )}
+      </TouchableOpacity>
+    );
+  };
+
+  const hasAnyCourses =
+    courses.length > 0 || Boolean(coupleSchedule) || (showExamsInSchedule && exams.length > 0);
 
   const activeTermKey = buildTermArchiveKey(academicYear, semesterCode);
   // Derive grid surface brightness from the actual rendered grid background so weekday header,
@@ -1034,6 +1234,31 @@ export const ScheduleScreen: React.FC<Props> = ({
           contentContainerStyle={styles.quickRowScroll}
         >
           <TouchableOpacity
+            style={[
+              styles.quickToolPill,
+              showExamsInSchedule && styles.quickToolExamPillActive,
+            ]}
+            onPress={handleToggleShowExams}
+            accessibilityRole="button"
+            accessibilityState={{ selected: showExamsInSchedule }}
+            accessibilityLabel={showExamsInSchedule ? '隐藏课表中的考试安排' : '在课表中显示考试安排'}
+          >
+            <Ionicons
+              name={showExamsInSchedule ? 'school' : 'school-outline'}
+              size={14}
+              color={showExamsInSchedule ? '#9F1239' : COLORS.white}
+            />
+            <Text
+              style={[
+                styles.quickPillText,
+                showExamsInSchedule && styles.quickToolExamPillTextActive,
+              ]}
+            >
+              {exams.length > 0 ? `显考试(${exams.length})` : '课表显考'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
             style={styles.quickToolPill}
             onPress={() => setEmptyRoomModalOpen(true)}
           >
@@ -1209,6 +1434,90 @@ export const ScheduleScreen: React.FC<Props> = ({
               </TouchableOpacity>
             )}
 
+          {/* Exam Schedule Quick-Jump / Current-Week Notice Banner */}
+          {viewMode === 'mine' &&
+            showExamsInSchedule &&
+            (weekExams.length > 0 || examWeeksSummary.nearestUpcoming) && (
+              <TouchableOpacity
+                style={[
+                  styles.examNoticeBanner,
+                  isDark && { backgroundColor: '#3B0718', borderBottomColor: '#881337' },
+                ]}
+                activeOpacity={0.85}
+                onPress={() => {
+                  if (weekExams.length > 0) {
+                    if (onOpenExamsTab) {
+                      onOpenExamsTab();
+                    } else {
+                      setActiveExamModalPayload({
+                        exams: weekExams,
+                        overlappedCourses: [],
+                      });
+                    }
+                    return;
+                  }
+                  const nearest = examWeeksSummary.nearestUpcoming;
+                  if (!nearest) return;
+                  if (nearest.week >= 1 && nearest.week <= settings.totalWeeks) {
+                    setSelectedWeek(nearest.week);
+                  } else {
+                    setActiveExamModalPayload({
+                      exams: [nearest],
+                      overlappedCourses: [],
+                    });
+                  }
+                }}
+              >
+                <Ionicons
+                  name="school"
+                  size={15}
+                  color={isDark ? '#FB7185' : '#E11D48'}
+                />
+                <Text
+                  style={[
+                    styles.examNoticeText,
+                    isDark && { color: '#FFE4E6' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {weekExams.length > 0
+                    ? `第 ${selectedWeek} 周有 ${weekExams.length} 场考试（${weekExams
+                        .slice(0, 2)
+                        .map((e) => e.exam.courseName)
+                        .join('、')}${weekExams.length > 2 ? ' 等' : ''}）· 点击网格看座位`
+                    : (() => {
+                        const nearest = examWeeksSummary.nearestUpcoming!;
+                        const weekLabel =
+                          nearest.week >= 1 && nearest.week <= settings.totalWeeks
+                            ? `第 ${nearest.week} 周`
+                            : nearest.dateStr;
+                        return `最近考试：${nearest.exam.courseName}（${nearest.countdown.label} · ${weekLabel}）`;
+                      })()}
+                </Text>
+                <View
+                  style={[
+                    styles.examNoticePill,
+                    isDark && { backgroundColor: '#881337' },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.examNoticePillText,
+                      isDark && { color: '#FFE4E6' },
+                    ]}
+                  >
+                    {weekExams.length > 0
+                      ? '考试页 ›'
+                      : examWeeksSummary.nearestUpcoming &&
+                          examWeeksSummary.nearestUpcoming.week >= 1 &&
+                          examWeeksSummary.nearestUpcoming.week <= settings.totalWeeks
+                        ? `跳第${examWeeksSummary.nearestUpcoming.week}周`
+                        : '看详情'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            )}
+
           {/* Unparsed courses explicit warning banner */}
           {viewMode === 'mine' && unparsedCourses.length > 0 && (
             <View
@@ -1229,9 +1538,11 @@ export const ScheduleScreen: React.FC<Props> = ({
             </View>
           )}
 
-          {/* Today's Spotlight (honors holiday & makeup overrides) */}
+          {/* Today's Spotlight (honors holiday & makeup overrides + today's exams) */}
           {viewMode !== 'couple' &&
-            (todayCourses.length > 0 || todayResolvedData.resolved.badgeText) && (
+            (todayCourses.length > 0 ||
+              todayExams.length > 0 ||
+              todayResolvedData.resolved.badgeText) && (
               <View
                 style={[
                   styles.todayBanner,
@@ -1242,6 +1553,12 @@ export const ScheduleScreen: React.FC<Props> = ({
                   style={[
                     styles.todayBadge,
                     { backgroundColor: colors.oceanTint, borderColor: colors.oceanLight },
+                    todayExams.length > 0 &&
+                      !todayResolvedData.resolved.isHoliday &&
+                      !todayResolvedData.resolved.isMakeup && {
+                        backgroundColor: isDark ? '#4C0519' : '#FFF1F2',
+                        borderColor: isDark ? '#FB7185' : '#FDA4AF',
+                      },
                     todayResolvedData.resolved.isHoliday && {
                       backgroundColor: '#DC2626',
                       borderColor: '#DC2626',
@@ -1256,17 +1573,30 @@ export const ScheduleScreen: React.FC<Props> = ({
                   <Text
                     style={[
                       styles.todayBadgeText,
-                      { color: colors.oceanPrimary },
+                      {
+                        color:
+                          todayExams.length > 0 &&
+                          !todayResolvedData.resolved.isHoliday &&
+                          !todayResolvedData.resolved.isMakeup
+                            ? isDark
+                              ? '#FDA4AF'
+                              : '#E11D48'
+                            : colors.oceanPrimary,
+                      },
                       (todayResolvedData.resolved.isHoliday ||
                         todayResolvedData.resolved.isMakeup) && { color: COLORS.white },
                     ]}
                   >
                     {todayResolvedData.resolved.badgeText
                       ? todayResolvedData.resolved.badgeText
-                      : `${viewMode === 'partner' ? `${partnerName}今日` : '今日'} ${todayCourses.length} 节`}
+                      : todayExams.length > 0 && todayCourses.length > 0
+                        ? `今日 ${todayExams.length}考·${todayCourses.length}课`
+                        : todayExams.length > 0
+                          ? `今日 ${todayExams.length} 场考`
+                          : `${viewMode === 'partner' ? `${partnerName}今日` : '今日'} ${todayCourses.length} 节`}
                   </Text>
                 </TouchableOpacity>
-                {todayResolvedData.resolved.isHoliday ? (
+                {todayResolvedData.resolved.isHoliday && todayExams.length === 0 ? (
                   <Text
                     style={[styles.todayHolidayText, { color: colors.danger }]}
                     numberOfLines={1}
@@ -1275,6 +1605,45 @@ export const ScheduleScreen: React.FC<Props> = ({
                   </Text>
                 ) : (
                   <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {todayExams.map((pe) => (
+                      <TouchableOpacity
+                        key={`today-exam-${pe.exam.id}`}
+                        style={[
+                          styles.todayChip,
+                          styles.todayExamChip,
+                          isDark && {
+                            backgroundColor: '#4C0519',
+                            borderColor: '#FB7185',
+                          },
+                        ]}
+                        onPress={() =>
+                          setActiveExamModalPayload({
+                            exams: [pe],
+                            overlappedCourses: [],
+                          })
+                        }
+                      >
+                        <Text
+                          style={[
+                            styles.todayChipTitle,
+                            { color: isDark ? '#FFE4E6' : '#9F1239' },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          [考] {pe.startText} {pe.exam.courseName}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.todayChipSub,
+                            { color: isDark ? '#FDA4AF' : '#BE123C' },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {pe.exam.location}
+                          {pe.exam.seatNumber ? ` · 座${pe.exam.seatNumber}` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
                     {todayCourses.map((c) => {
                       const span = getCourseTimeSpan(c, periods);
                       const overlappingToday = todayCourses.filter(
@@ -1339,11 +1708,15 @@ export const ScheduleScreen: React.FC<Props> = ({
             {DAY_LABELS.map((label, idx) => {
               const isToday = selectedWeek === currentWeek && idx + 1 === todayDow;
               const res = weekResolutions[idx];
+              const examCount = dayExamCounts[idx] ?? 0;
+              const hasExam = examCount > 0;
               const badgeShort = res.badgeText
                 ? res.badgeText.length > 4
                   ? res.badgeText.slice(0, 4)
                   : res.badgeText
-                : formatShortDate(weekDates[idx]);
+                : hasExam
+                  ? `${formatShortDate(weekDates[idx])}考`
+                  : formatShortDate(weekDates[idx]);
               return (
                 <TouchableOpacity
                   key={label}
@@ -1353,6 +1726,13 @@ export const ScheduleScreen: React.FC<Props> = ({
                     styles.dayHeaderCell,
                     { width: colWidth },
                     isToday && styles.dayHeaderCellToday,
+                    hasExam &&
+                      !isToday &&
+                      !res.isHoliday &&
+                      !res.isMakeup && {
+                        backgroundColor: isGridEffectivelyDark ? '#4C0519' : '#FFF1F2',
+                        borderRadius: 6,
+                      },
                     res.isHoliday &&
                       !isToday && {
                         backgroundColor: isGridEffectivelyDark ? '#450A0A' : '#FEF2F2',
@@ -1370,6 +1750,12 @@ export const ScheduleScreen: React.FC<Props> = ({
                       styles.dayHeaderText,
                       { color: isGridEffectivelyDark ? '#F8FAFC' : COLORS.textPrimary },
                       isToday && styles.dayHeaderTextToday,
+                      hasExam &&
+                        !isToday &&
+                        !res.isHoliday &&
+                        !res.isMakeup && {
+                          color: isGridEffectivelyDark ? '#FDA4AF' : '#BE123C',
+                        },
                       res.isHoliday &&
                         !isToday && { color: isGridEffectivelyDark ? '#FCA5A5' : '#DC2626' },
                       res.isMakeup &&
@@ -1384,6 +1770,13 @@ export const ScheduleScreen: React.FC<Props> = ({
                       styles.dayDateText,
                       { color: isGridEffectivelyDark ? '#94A3B8' : COLORS.textMuted },
                       isToday && styles.dayDateTextToday,
+                      hasExam &&
+                        !isToday &&
+                        !res.isHoliday &&
+                        !res.isMakeup && {
+                          color: isGridEffectivelyDark ? '#FFE4E6' : '#E11D48',
+                          fontWeight: '800',
+                        },
                       res.isHoliday &&
                         !isToday && {
                           color: isGridEffectivelyDark ? '#FECACA' : '#DC2626',
@@ -1527,13 +1920,19 @@ export const ScheduleScreen: React.FC<Props> = ({
                     coupleInsights &&
                     settings.highlightCoupleFreeSlots !== false &&
                     coupleInsights.sharedFreeBlocks.map((free) => {
-                      const occupiedByNonCurrent = clusters.some(
+                      const occupiedByNonCurrent = courseClusters.some(
                         (cl) =>
                           cl.dayOfWeek === free.dayOfWeek &&
                           cl.startSection <= free.endSection &&
                           cl.endSection >= free.startSection
                       );
-                      if (occupiedByNonCurrent) return null;
+                      const occupiedByExam = examSlots.some(
+                        (slot) =>
+                          slot.dayOfWeek === free.dayOfWeek &&
+                          slot.startSection <= free.endSection &&
+                          slot.endSection >= free.startSection
+                      );
+                      if (occupiedByNonCurrent || occupiedByExam) return null;
                       const top = (free.startSection - 1) * ROW_HEIGHT + 3;
                       const height = (free.endSection - free.startSection + 1) * ROW_HEIGHT - 6;
                       const left = (free.dayOfWeek - 1) * colWidth + 3;
@@ -1573,8 +1972,9 @@ export const ScheduleScreen: React.FC<Props> = ({
                       );
                     })}
 
-                  {/* Clustered Course Cards */}
-                  {clusters.map(renderClusterCard)}
+                  {/* Clustered Course Cards & Exam Cards */}
+                  {courseClusters.map(renderClusterCard)}
+                  {examSlots.map(renderExamSlotCard)}
                 </View>
               </View>
             </ScrollView>
@@ -1605,6 +2005,34 @@ export const ScheduleScreen: React.FC<Props> = ({
         onDeleteManualCourse={onDeleteManualCourse}
       />
 
+      <ExamDetailModal
+        payload={activeExamModalPayload}
+        settings={settings}
+        existingAlarms={alarms}
+        onClose={() => setActiveExamModalPayload(null)}
+        onDismiss={flushPendingModalAction}
+        onAlarmsAdded={onAlarmsAdded}
+        onViewOverlappedCourses={(overlapped) =>
+          handoffAfterModalClose(
+            () => setActiveExamModalPayload(null),
+            () => setActiveModalCourses(overlapped)
+          )
+        }
+        onDeleteExam={
+          onDeleteExam
+            ? (examId) => {
+                onDeleteExam(examId);
+                setActiveExamModalPayload((prev) => {
+                  if (!prev) return null;
+                  const nextExams = prev.exams.filter((item) => item.exam.id !== examId);
+                  return nextExams.length > 0 ? { ...prev, exams: nextExams } : null;
+                });
+              }
+            : undefined
+        }
+        onOpenExamsTab={onOpenExamsTab}
+      />
+
       <WeekPickerModal
         visible={weekPickerOpen}
         totalWeeks={settings.totalWeeks}
@@ -1613,6 +2041,7 @@ export const ScheduleScreen: React.FC<Props> = ({
         activeTermKey={activeTermKey}
         termLabel={termLabel}
         termArchives={termArchives}
+        examCountByWeek={showExamsInSchedule ? examWeeksSummary.examCountByWeek : undefined}
         onSelectWeek={(w) => setSelectedWeek(w)}
         onSelectTermArchive={(key) => onSwitchTermArchive?.(key)}
         onClose={() => setWeekPickerOpen(false)}
@@ -1721,6 +2150,7 @@ export const ScheduleScreen: React.FC<Props> = ({
       <SchedulePosterModal
         visible={posterModalOpen}
         courses={courses}
+        exams={exams}
         coupleSchedule={coupleSchedule}
         selectedWeek={selectedWeek}
         termLabel={termLabel}
@@ -2314,5 +2744,68 @@ const styles = StyleSheet.create({
   gridContainerWrap: {
     flex: 1,
     position: 'relative',
+  },
+  quickToolExamPillActive: {
+    backgroundColor: '#FFE4E6',
+  },
+  quickToolExamPillTextActive: {
+    color: '#9F1239',
+    fontWeight: '700',
+  },
+  examNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFF1F2',
+    paddingHorizontal: 12,
+    paddingVertical: 6.5,
+    borderBottomWidth: 1,
+    borderBottomColor: '#FECDD3',
+  },
+  examNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#9F1239',
+  },
+  examNoticePill: {
+    backgroundColor: '#FFE4E6',
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  examNoticePillText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#BE123C',
+  },
+  todayExamChip: {
+    backgroundColor: '#FFF1F2',
+    borderWidth: 1,
+    borderColor: '#FDA4AF',
+  },
+  examGridCard: {
+    borderWidth: 1,
+    borderLeftWidth: 3.5,
+  },
+  examCardTime: {
+    fontSize: 8.5,
+    fontWeight: '700',
+    marginTop: 1,
+    lineHeight: 10.5,
+  },
+  examFooterPill: {
+    marginTop: 'auto',
+    alignSelf: 'stretch',
+    backgroundColor: 'rgba(190, 18, 60, 0.12)',
+    borderRadius: 4,
+    paddingHorizontal: 2,
+    paddingVertical: 1,
+  },
+  examFooterText: {
+    fontSize: 7.5,
+    lineHeight: 9.5,
+    fontWeight: '700',
+    textAlign: 'center',
   },
 });

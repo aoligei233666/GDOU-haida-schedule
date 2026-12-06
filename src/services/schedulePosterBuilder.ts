@@ -9,9 +9,15 @@ import {
   AppSettings,
   CoupleScheduleProfile,
   CourseItem,
+  ExamItem,
   ScheduleViewMode,
 } from '../types/models';
 import { resolveEffectiveScheduleDate } from './academicCalendar';
+import {
+  getShortExamBadgeLabel,
+  mergeExamsIntoTimetableSlots,
+  projectExamsForWeek,
+} from './examScheduleMapper';
 import {
   formatShortDate,
   getDateForWeekAndDay,
@@ -22,6 +28,7 @@ import { buildTimetableClusters } from './timetableCluster';
 
 export interface SchedulePosterInput {
   courses: CourseItem[];
+  exams?: ExamItem[];
   coupleSchedule: CoupleScheduleProfile | null;
   selectedWeek: number;
   termLabel: string;
@@ -40,6 +47,7 @@ export interface SchedulePosterInput {
 export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
   const {
     courses,
+    exams = [],
     coupleSchedule,
     selectedWeek,
     termLabel,
@@ -52,6 +60,7 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
   const periods = getActivePeriods(settings);
   const partnerCourses = coupleSchedule?.courses ?? [];
   const showNonCurrentWeek = settings.showNonCurrentWeekCourses !== false;
+  const showExamsInSchedule = settings.showExamsInSchedule !== false;
   const safeTermStart = parseLocalDateStrict(settings.termStartDate)
     ? settings.termStartDate
     : getDefaultTermStartDate();
@@ -87,7 +96,7 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     return out;
   };
 
-  const clusters = buildTimetableClusters({
+  const rawClusters = buildTimetableClusters({
     myCourses: projectForPoster(courses),
     partnerCourses: projectForPoster(partnerCourses),
     selectedWeek,
@@ -95,11 +104,21 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
     viewMode,
   });
 
+  const weekExams =
+    showExamsInSchedule && viewMode !== 'partner'
+      ? projectExamsForWeek(exams, selectedWeek, safeTermStart, periods)
+      : [];
+  const { courseClusters: clusters, examSlots } = mergeExamsIntoTimetableSlots(
+    rawClusters,
+    weekExams
+  );
+
   const maxCourseSec = [...courses, ...partnerCourses].reduce(
     (acc, c) => Math.max(acc, c.endSection || 0),
     0
   );
-  const totalSections = Math.max(12, maxCourseSec, periods.length);
+  const maxExamSec = weekExams.reduce((acc, e) => Math.max(acc, e.endSection || 0), 0);
+  const totalSections = Math.max(12, maxCourseSec, maxExamSec, periods.length);
 
   const weekColumns = weekResolutions.map(({ dt, resolved }, i) => ({
     dayLabel: `周${DAY_LABELS[i]}`,
@@ -143,71 +162,101 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
       customPhotoDataUri:
         appearance.wallpaperPreset === 'custom_photo' ? customPhotoDataUri || null : null,
     },
-    cards: clusters.map((cl) => {
-      const p = cl.primary;
-      const rawColorIdx =
-        typeof p.course.customColorIndex === 'number'
-          ? p.course.customColorIndex
-          : p.course.colorIndex;
-      const palette =
-        activeCoursePalette[Math.abs(rawColorIdx || 0) % activeCoursePalette.length];
-      let bg = palette.bg;
-      let border = palette.border;
-      let text = palette.text;
-      let subtext = palette.subtext;
-      if (!p.isCurrentWeek) {
-        if (isEffectiveDark) {
-          bg = '#1E293B';
-          border = '#475569';
-          text = '#CBD5E1';
-          subtext = '#94A3B8';
-        } else {
-          bg = '#F1F5F9';
-          border = '#94A3B8';
-          text = '#475569';
-          subtext = '#64748B';
+    cards: [
+      ...clusters.map((cl) => {
+        const p = cl.primary;
+        const rawColorIdx =
+          typeof p.course.customColorIndex === 'number'
+            ? p.course.customColorIndex
+            : p.course.colorIndex;
+        const palette =
+          activeCoursePalette[Math.abs(rawColorIdx || 0) % activeCoursePalette.length];
+        let bg = palette.bg;
+        let border = palette.border;
+        let text = palette.text;
+        let subtext = palette.subtext;
+        if (!p.isCurrentWeek) {
+          if (isEffectiveDark) {
+            bg = '#1E293B';
+            border = '#475569';
+            text = '#CBD5E1';
+            subtext = '#94A3B8';
+          } else {
+            bg = '#F1F5F9';
+            border = '#94A3B8';
+            text = '#475569';
+            subtext = '#64748B';
+          }
+        } else if (cl.isSameCourseTogether && viewMode === 'couple') {
+          if (isEffectiveDark) {
+            bg = '#4C0D23';
+            border = '#FB7185';
+            text = '#FFE4E6';
+            subtext = '#FDA4AF';
+          } else {
+            bg = '#FFF1F2';
+            border = '#E11D48';
+            text = '#881337';
+            subtext = '#BE123C';
+          }
+        } else if (p.owner === 'partner') {
+          if (isEffectiveDark) {
+            bg = '#4C1433';
+            border = '#F472B6';
+            text = '#FCE7F3';
+            subtext = '#F9A8D4';
+          } else {
+            bg = '#FCE7F3';
+            border = '#EC4899';
+            text = '#831843';
+            subtext = '#BE185D';
+          }
         }
-      } else if (cl.isSameCourseTogether && viewMode === 'couple') {
-        if (isEffectiveDark) {
-          bg = '#4C0D23';
-          border = '#FB7185';
-          text = '#FFE4E6';
-          subtext = '#FDA4AF';
-        } else {
-          bg = '#FFF1F2';
-          border = '#E11D48';
-          text = '#881337';
-          subtext = '#BE123C';
-        }
-      } else if (p.owner === 'partner') {
-        if (isEffectiveDark) {
-          bg = '#4C1433';
-          border = '#F472B6';
-          text = '#FCE7F3';
-          subtext = '#F9A8D4';
-        } else {
-          bg = '#FCE7F3';
-          border = '#EC4899';
-          text = '#831843';
-          subtext = '#BE185D';
-        }
-      }
-      return {
-        dayOfWeek: cl.dayOfWeek,
-        startSection: cl.startSection,
-        endSection: cl.endSection,
-        name: p.course.name,
-        location: p.course.customLocation?.trim() || p.course.location,
-        teacher: p.course.teacher,
-        isCurrentWeek: p.isCurrentWeek,
-        isAudit: Boolean(p.course.isAudit),
-        extraCount: Math.max(0, cl.items.length - 1),
-        bg,
-        border,
-        text,
-        subtext,
-      };
-    }),
+        return {
+          dayOfWeek: cl.dayOfWeek,
+          startSection: cl.startSection,
+          endSection: cl.endSection,
+          name: p.course.name,
+          location: p.course.customLocation?.trim() || p.course.location,
+          teacher: p.course.teacher,
+          timeRange: '',
+          examTag: '',
+          isExam: false,
+          isCurrentWeek: p.isCurrentWeek,
+          isAudit: Boolean(p.course.isAudit),
+          extraCount: Math.max(0, cl.items.length - 1),
+          bg,
+          border,
+          text,
+          subtext,
+        };
+      }),
+      ...examSlots.map((slot) => {
+        const pe = slot.primaryExam;
+        const shortType = getShortExamBadgeLabel(pe.exam.examType);
+        return {
+          dayOfWeek: slot.dayOfWeek,
+          startSection: slot.startSection,
+          endSection: slot.endSection,
+          name: pe.exam.courseName,
+          location: `${pe.exam.location}${pe.exam.seatNumber ? ` 座${pe.exam.seatNumber}` : ''}`,
+          teacher: '',
+          timeRange: `${pe.startText}-${pe.endText}`,
+          examTag: slot.exams.length > 1 ? `[考试×${slot.exams.length}]` : `[${shortType}]`,
+          isExam: true,
+          isCurrentWeek: true,
+          isAudit: false,
+          extraCount:
+            slot.exams.length > 1
+              ? slot.exams.length - 1
+              : slot.overlappedCurrentCourseCount,
+          bg: isEffectiveDark ? '#4C0519' : '#FFF1F2',
+          border: isEffectiveDark ? '#FB7185' : '#E11D48',
+          text: isEffectiveDark ? '#FFE4E6' : '#881337',
+          subtext: isEffectiveDark ? '#FDA4AF' : '#BE123C',
+        };
+      }),
+    ],
   };
 
   const payloadJson = JSON.stringify(payload)
@@ -387,7 +436,12 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
       ctx.restore();
 
       var ty = y + 32;
-      if (card.isAudit || !card.isCurrentWeek) {
+      if (card.isExam) {
+        ctx.fillStyle = card.border;
+        ctx.font = '800 20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        ctx.fillText(card.examTag || '[考试]', x + 10, ty);
+        ty += 26;
+      } else if (card.isAudit || !card.isCurrentWeek) {
         ctx.fillStyle = card.isAudit ? '#7C3AED' : '#64748B';
         ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
         ctx.fillText(card.isAudit ? '[旁听]' : '[非本周]', x + 10, ty);
@@ -396,11 +450,18 @@ export function buildSchedulePosterHtml(input: SchedulePosterInput): string {
 
       ctx.fillStyle = card.text;
       ctx.font = '700 24px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
-      var nameLines = wrapLines(card.name, cw - 20, span >= 3 ? 4 : 3);
+      var nameLines = wrapLines(card.name, cw - 20, card.isExam ? (span >= 3 ? 3 : 2) : (span >= 3 ? 4 : 3));
       for (var nl = 0; nl < nameLines.length; nl++) {
         if (ty > y + ch - 28) break;
         ctx.fillText(nameLines[nl], x + 10, ty);
         ty += 30;
+      }
+
+      if (card.isExam && card.timeRange && ty <= y + ch - 14) {
+        ctx.fillStyle = card.subtext;
+        ctx.font = '700 19px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        ctx.fillText(card.timeRange, x + 10, ty);
+        ty += 24;
       }
 
       if (ty <= y + ch - 12) {

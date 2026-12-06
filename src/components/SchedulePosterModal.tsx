@@ -23,12 +23,14 @@ import {
   AppSettings,
   CoupleScheduleProfile,
   CourseItem,
+  ExamItem,
   ScheduleViewMode,
 } from '../types/models';
 
 interface Props {
   visible: boolean;
   courses: CourseItem[];
+  exams?: ExamItem[];
   coupleSchedule: CoupleScheduleProfile | null;
   selectedWeek: number;
   termLabel: string;
@@ -40,6 +42,7 @@ interface Props {
 export const SchedulePosterModal: React.FC<Props> = ({
   visible,
   courses,
+  exams = [],
   coupleSchedule,
   selectedWeek,
   termLabel,
@@ -87,6 +90,7 @@ export const SchedulePosterModal: React.FC<Props> = ({
     if (!visible || loadingPhoto) return '';
     return buildSchedulePosterHtml({
       courses,
+      exams,
       coupleSchedule,
       selectedWeek,
       termLabel,
@@ -99,6 +103,7 @@ export const SchedulePosterModal: React.FC<Props> = ({
     visible,
     loadingPhoto,
     courses,
+    exams,
     coupleSchedule,
     selectedWeek,
     termLabel,

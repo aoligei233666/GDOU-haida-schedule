@@ -6,6 +6,7 @@ import {
   TodayClassLiveItem,
 } from './academicCalendar';
 import { parseExamIsoLocal } from './examParser';
+import { getExamsForDate, getShortExamBadgeLabel } from './examScheduleMapper';
 import { getCourseTimeSpan, parseLocalDateStrict } from './scheduleParser';
 import { sanitizeForZeroRetention } from './zeroRetentionSanitizer';
 
@@ -60,13 +61,16 @@ function hhmmToMinutesSafe(hhmm: string): number {
   return h * 60 + m;
 }
 
-function buildDayCourseRows(
+function buildDayScheduleRows(
   dayCourses: CourseItem[],
+  exams: ExamItem[],
+  targetDate: Date,
   settings: AppSettings,
-  nowMinutes: number | null
+  nowMinutes: number | null,
+  now: Date
 ): NativeWidgetCourseRow[] {
   const periods = getActivePeriods(settings);
-  return dayCourses.slice(0, 6).map((c) => {
+  const courseRows: NativeWidgetCourseRow[] = dayCourses.map((c) => {
     const { startText, endText } = getCourseTimeSpan(c, periods);
     const startMin = hhmmToMinutesSafe(startText);
     const endMin = hhmmToMinutesSafe(endText);
@@ -88,6 +92,36 @@ function buildDayCourseRows(
       endMin,
     };
   });
+
+  const examRows: NativeWidgetCourseRow[] =
+    settings.showExamsInSchedule !== false
+      ? getExamsForDate(exams, targetDate, settings.termStartDate, periods, now).map((pe) => {
+          const status: TodayClassLiveItem['status'] =
+            nowMinutes === null
+              ? 'upcoming'
+              : nowMinutes >= pe.endMin
+                ? 'finished'
+                : nowMinutes >= pe.startMin
+                  ? 'ongoing'
+                  : 'upcoming';
+          const loc = [pe.exam.location, pe.exam.seatNumber ? `座${pe.exam.seatNumber}` : '']
+            .filter(Boolean)
+            .join(' · ');
+          return {
+            name: `[考试] ${String(pe.exam.courseName || '').trim() || '未命名考试'}`,
+            location: loc || '考场待公布',
+            time: `${pe.startText}-${pe.endText}`,
+            sectionText: getShortExamBadgeLabel(pe.exam.examType),
+            status,
+            startMin: pe.startMin,
+            endMin: pe.endMin,
+          };
+        })
+      : [];
+
+  return [...examRows, ...courseRows]
+    .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin)
+    .slice(0, 6);
 }
 
 function formatFutureDayLabel(
@@ -188,7 +222,14 @@ export function buildNativeWidgetPayload(
     const { resolved, courses: dayCourses } = getCoursesForDate(courses, targetDate, settings);
     const weekdayLabel =
       DAY_FULL_LABELS[resolved.naturalDayOfWeek - 1] ?? `周${resolved.naturalDayOfWeek}`;
-    const rows = buildDayCourseRows(dayCourses, settings, offset === 0 ? nowMinutes : null);
+    const rows = buildDayScheduleRows(
+      dayCourses,
+      exams,
+      targetDate,
+      settings,
+      offset === 0 ? nowMinutes : null,
+      now
+    );
     if (offset < 7) {
       upcomingDays.push({
         dateStr: resolved.dateStr,
@@ -223,49 +264,93 @@ export function buildNativeWidgetPayload(
       endMin: hhmmToMinutesSafe(it.endTime),
     }));
 
-  const hasAnyCourses = courses.length > 0;
+  const hasAnyCourses =
+    courses.length > 0 || (settings.showExamsInSchedule !== false && exams.length > 0);
+  let state: NativeWidgetPayload['state'] = snap.state;
   let headline = snap.headline;
   let subline = snap.subline;
-  if (!hasAnyCourses) {
-    headline = '尚未同步课表';
-    subline = '点击打开海大课表，一步登录教务同步课程';
-  } else if ((snap.state === 'empty' || snap.state === 'holiday') && nextClassDayItems.length > 0) {
-    subline =
-      snap.state === 'holiday'
-        ? `假期停课 · 下个上课日 ${nextClassDayLabel}（共 ${nextClassDayItems.length} 节）`
-        : `下个上课日：${nextClassDayLabel}（共 ${nextClassDayItems.length} 节）`;
-  } else if (snap.state === 'done' && nextClassDayItems.length > 0) {
-    const firstNext = nextClassDayItems[0];
-    subline = `下个上课日 ${nextClassDayLabel} · ${firstNext.time} ${firstNext.name}`;
-  }
+  let activeCourseName = String(snap.activeCourse?.name || headline);
+  let activeCourseTime = snap.activeCourse
+    ? `${snap.activeCourse.startTime}-${snap.activeCourse.endTime}`
+    : '';
+  let minutesDelta = snap.minutesDelta ?? 0;
 
   const activeMatchedCourse = snap.activeCourse
     ? courses.find((c) => c.id === snap.activeCourse?.id)
     : undefined;
-  const activeCourseRoom = String(
+  let activeCourseRoom = String(
     activeMatchedCourse?.customLocation?.trim() ||
       snap.activeCourse?.location ||
       activeMatchedCourse?.location ||
       ''
   ).trim();
 
+  // Promote today's ongoing/upcoming exam into live widget/Dynamic Island spotlight when applicable
+  const todayExamRows = todayRows.filter((r) => r.name.startsWith('[考试] '));
+  const ongoingExamRow = todayExamRows.find((r) => r.status === 'ongoing');
+  const upcomingExamRow = todayExamRows.find((r) => r.status === 'upcoming');
+  if (ongoingExamRow) {
+    const minsLeft = Math.max(1, ongoingExamRow.endMin - nowMinutes);
+    state = 'ongoing';
+    headline = `考试中 · ${ongoingExamRow.name.replace(/^\[考试\]\s*/, '')}`;
+    subline = `${ongoingExamRow.location} · ${ongoingExamRow.time} · 距交卷 ${minsLeft} 分钟`;
+    activeCourseName = ongoingExamRow.name;
+    activeCourseRoom = ongoingExamRow.location;
+    activeCourseTime = ongoingExamRow.time;
+    minutesDelta = minsLeft;
+  } else if (
+    upcomingExamRow &&
+    (state !== 'ongoing' && (state !== 'upcoming' || upcomingExamRow.startMin < (snap.activeCourse ? hhmmToMinutesSafe(snap.activeCourse.startTime) : Number.MAX_SAFE_INTEGER)))
+  ) {
+    const minsUntil = Math.max(1, upcomingExamRow.startMin - nowMinutes);
+    const timeDesc =
+      minsUntil >= 60
+        ? `${Math.floor(minsUntil / 60)}小时${minsUntil % 60 > 0 ? `${minsUntil % 60}分` : ''}`
+        : `${minsUntil}分钟`;
+    state = 'upcoming';
+    headline = `今日考试 ${upcomingExamRow.time.split('-')[0]} · ${upcomingExamRow.name.replace(/^\[考试\]\s*/, '')}`;
+    subline = `${upcomingExamRow.location} · 还有 ${timeDesc}`;
+    activeCourseName = upcomingExamRow.name;
+    activeCourseRoom = upcomingExamRow.location;
+    activeCourseTime = upcomingExamRow.time;
+    minutesDelta = minsUntil;
+  } else if (todayExamRows.length > 0 && state === 'empty') {
+    state = 'done';
+    headline = `今日 ${todayExamRows.length} 场考试已全部结束`;
+    subline = `第 ${snap.week} 周 ${snap.weekdayLabel} · 考试辛苦啦`;
+    activeCourseName = headline;
+  }
+
+  if (!hasAnyCourses) {
+    headline = '尚未同步课表';
+    subline = '点击打开海大课表，一步登录教务同步课程';
+    activeCourseName = headline;
+  } else if ((state === 'empty' || state === 'holiday') && nextClassDayItems.length > 0) {
+    subline =
+      state === 'holiday'
+        ? `假期停课 · 下个日程日 ${nextClassDayLabel}（共 ${nextClassDayItems.length} 项）`
+        : `下个上课日：${nextClassDayLabel}（共 ${nextClassDayItems.length} 节）`;
+  } else if (state === 'done' && nextClassDayItems.length > 0) {
+    const firstNext = nextClassDayItems[0];
+    subline = `下个上课日 ${nextClassDayLabel} · ${firstNext.time} ${firstNext.name}`;
+  }
+
   return sanitizeForZeroRetention({
     updatedAtIso: now.toISOString(),
     termLabel: String(termLabel || '海大课表'),
-    totalCourseCount: courses.length,
+    totalCourseCount:
+      courses.length + (settings.showExamsInSchedule !== false ? exams.length : 0),
     dateStr: snap.dateStr,
     week: snap.week,
     weekdayLabel: snap.weekdayLabel,
     overrideBadge: snap.overrideBadge,
-    state: snap.state,
+    state,
     headline,
     subline,
-    activeCourseName: String(snap.activeCourse?.name || headline),
+    activeCourseName,
     activeCourseRoom,
-    activeCourseTime: snap.activeCourse
-      ? `${snap.activeCourse.startTime}-${snap.activeCourse.endTime}`
-      : '',
-    minutesDelta: snap.minutesDelta ?? 0,
+    activeCourseTime,
+    minutesDelta,
     todayItems: todayRows,
     upcomingDays,
     nextClassDayLabel,

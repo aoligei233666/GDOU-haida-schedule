@@ -259,6 +259,7 @@ export function createDefaultSettings(now: Date = new Date()): AppSettings {
     defaultWakeupMinutes: 45,
     examAdvanceMinutes: 90,
     showNonCurrentWeekCourses: true,
+    showExamsInSchedule: true,
     highlightCoupleFreeSlots: true,
     appearance: { ...DEFAULT_SCHEDULE_APPEARANCE },
     calendarOverrides: [],

@@ -799,6 +799,23 @@ export const SettingsScreen: React.FC<Props> = ({
 
           <View style={styles.switchRow}>
             <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.switchTitle}>主页课表显示考试安排</Text>
+              <Text style={styles.switchSub}>
+                在课表网格、今日看板、高清导图与桌面小组件中按考试日期与时间一并展示考场和座位号
+              </Text>
+            </View>
+            <Switch
+              value={settings.showExamsInSchedule !== false}
+              onValueChange={(val) =>
+                onUpdateSettings({ ...settings, showExamsInSchedule: val })
+              }
+              trackColor={{ false: colors.border, true: isDark ? '#9F1239' : '#FDA4AF' }}
+              thumbColor={settings.showExamsInSchedule !== false ? '#E11D48' : '#F1F5F9'}
+            />
+          </View>
+
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
               <Text style={styles.switchTitle}>桌面小组件自动同步</Text>
               <Text style={styles.switchSub}>
                 {Platform.OS === 'ios'
