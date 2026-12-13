@@ -4,13 +4,13 @@ plugins {
 }
 
 group = 'cn.edu.gdou.schedule'
-version = '2.0.3'
+version = '2.0.4'
 
 android {
   namespace "cn.edu.gdou.nativecore"
   defaultConfig {
-    versionCode 16
-    versionName "2.0.3"
+    versionCode 17
+    versionName "2.0.4"
   }
 }
 

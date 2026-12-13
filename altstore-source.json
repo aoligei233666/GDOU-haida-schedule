@@ -20,14 +20,23 @@
       "iconURL": "https://raw.githubusercontent.com/aoligei233666/GDOU-haida-schedule/main/assets/icon.png",
       "tintColor": "#0284C7",
       "category": "utilities",
-      "version": "2.0.3",
-      "buildVersion": "16",
+      "version": "2.0.4",
+      "buildVersion": "17",
       "versionDate": "2026-12-14",
-      "versionDescription": "v2.0.3 performance and stability prerelease. IPA byte size is provisional on this build branch; see the GitHub release for the verified asset. The public AltStore feed is unchanged.",
-      "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.3/haida-schedule-v2.0.3-ios-unsigned.ipa",
+      "versionDescription": "v2.0.4 schedule performance and stability update. See the verified release asset for the final IPA byte size; this branch is not the live AltStore feed.",
+      "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.4/haida-schedule-v2.0.4-ios-unsigned.ipa",
       "size": 12697373,
       "minOSVersion": "16.4",
       "versions": [
+        {
+          "version": "2.0.4",
+          "buildVersion": "17",
+          "date": "2026-12-14",
+          "localizedDescription": "v2.0.4 schedule performance and stability update. See the verified release asset for the final IPA byte size; this branch is not the live AltStore feed.",
+          "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.4/haida-schedule-v2.0.4-ios-unsigned.ipa",
+          "size": 12697373,
+          "minOSVersion": "16.4"
+        },
         {
           "version": "2.0.3",
           "buildVersion": "16",

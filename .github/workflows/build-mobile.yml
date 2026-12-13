@@ -9,7 +9,7 @@ on:
         default: false
   push:
     branches: [ main, master ]
-    tags: [ 'v*' ]
+    tags: [ 'v*', '!v2.0.4' ]
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
         run: npm ci
 
       - name: Run release, schedule data and schedule display regressions
-        run: node --import tsx --test scripts/tests/releaseMetadata.test.mjs scripts/tests/scheduleDataReview.test.ts scripts/tests/scheduleDashboard.test.ts
+        run: node --import tsx --test scripts/tests/releaseMetadata.test.mjs scripts/tests/scheduleDataReview.test.ts scripts/tests/scheduleDashboard.test.ts scripts/tests/updateStableChannel.test.mjs scripts/tests/otaActivation.test.mjs
 
       - name: Static code quality lint
         run: npm run lint
@@ -529,7 +529,7 @@ jobs:
   publish-isolated-prerelease:
     name: Verify & publish isolated GitHub prerelease
     needs: [ build-android-apk, build-ios-ipa, generate-ota-manifest ]
-    if: startsWith(github.ref, 'refs/heads/release/') && inputs.publish_release == true
+    if: startsWith(github.ref, 'refs/heads/release/') && github.ref != 'refs/heads/release/v2.0.4' && inputs.publish_release == true
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -614,3 +614,46 @@ jobs:
           test "$(gh release view "$TAG" --json assets --jq '.assets | length')" -eq 5
           gh release edit "$TAG" --draft=false --prerelease --latest=false
           gh release view "$TAG" --json url,isDraft,isPrerelease,assets
+
+  stage-v204-stable-draft:
+    name: Stage v2.0.4 draft for signing and acceptance
+    needs: [ build-android-apk, build-ios-ipa, generate-ota-manifest ]
+    if: github.ref == 'refs/heads/release/v2.0.4' && inputs.publish_release == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Stage exact build outputs without making them public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG=$(node scripts/release-metadata.mjs tag app.json "$GITHUB_REF")
+          test "$TAG" = v2.0.4
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to overwrite an existing draft or release."
+            exit 1
+          fi
+          if git ls-remote --exit-code --refs origin "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag $TAG already exists; refusing to replace it."
+            exit 1
+          else
+            STATUS=$?
+            if [ "$STATUS" -ne 2 ]; then exit "$STATUS"; fi
+          fi
+          for suffix in android-unsigned.apk ios-unsigned.ipa android-ota.jsbundle ios-ota.jsbundle ota-manifest.json; do
+            test -s "dist/haida-schedule-$TAG-$suffix"
+          done
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 5
+          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "海大课表 $TAG" \
+            --notes 'Release candidate draft: verify the final signed Android APK, IPA and OTA assets before publishing.'
+          gh release view "$TAG" --json url,isDraft,targetCommitish,assets
