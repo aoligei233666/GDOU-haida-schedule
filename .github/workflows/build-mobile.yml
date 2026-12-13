@@ -455,7 +455,7 @@ jobs:
   publish-github-release:
     name: Publish GitHub Release & Sync AltStore IPA Size
     needs: [ build-android-apk, build-ios-ipa, generate-ota-manifest ]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    if: startsWith(github.ref, 'refs/tags/v') || (inputs.publish_release == true && !startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -525,3 +525,92 @@ jobs:
               --title "海大课表 ${RELEASE_TAG}" \
               --notes "$NOTES"
           fi
+
+  publish-isolated-prerelease:
+    name: Verify & publish isolated GitHub prerelease
+    needs: [ build-android-apk, build-ios-ipa, generate-ota-manifest ]
+    if: startsWith(github.ref, 'refs/heads/release/') && inputs.publish_release == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify packages and publish as one prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./app.json').expo.version")
+          TAG=$(node scripts/release-metadata.mjs tag app.json "$GITHUB_REF")
+          test "$GITHUB_REF" = "refs/heads/release/$TAG"
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          export VERSION
+          python3 - <<'PY'
+          import hashlib, json, os, re, zipfile
+          from pathlib import Path
+          v = os.environ['VERSION']
+          p = Path('dist')
+          stem = f'haida-schedule-v{v}'
+          def strict_zip(path):
+              z = zipfile.ZipFile(path)
+              if z.testzip() is not None:
+                  raise ValueError(f'Corrupt archive: {path.name}')
+              return z
+          apk, = sorted(p.glob(f'{stem}-android*.apk'))
+          ipa = p / f'{stem}-ios-unsigned.ipa'
+          af = p / f'{stem}-android-ota.jsbundle'
+          af_i = p / f'{stem}-ios-ota.jsbundle'
+          mf = p / f'{stem}-ota-manifest.json'
+          m = json.loads(mf.read_bytes())
+          assert m['version'] == v
+          runtime = re.search(r'NATIVE_OTA_RUNTIME_VERSION\s*=\s*(\d+)', Path('src/services/otaUpdateService.ts').read_text(encoding='utf-8'))
+          assert runtime and m['minNativeRuntimeVersion'] == int(runtime[1])
+          with strict_zip(apk) as z:
+              assert {'AndroidManifest.xml', 'classes.dex'} <= set(z.namelist())
+              assert af.stat().st_size > 0 and z.read('assets/index.android.bundle') == af.read_bytes()
+          with strict_zip(ipa) as z:
+              root_bundle, = [n for n in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/main\.jsbundle', n)]
+              assert af_i.stat().st_size > 0 and z.read(root_bundle) == af_i.read_bytes()
+          def verify(path, sha, size):
+              assert path.stat().st_size == size and size > 0, path.name
+              with path.open('rb') as src:
+                  assert hashlib.file_digest(src, 'sha256').hexdigest() == sha, path.name
+          for platform, path in (('android', af), ('ios', af_i)):
+              info = m[platform]
+              assert info['fileName'] == path.name
+              verify(path, info['sha256'], info['size'])
+          verify(apk, m['androidApkSha256'], m['androidApkSize'])
+          verify(ipa, m['iosIpaSha256'], m['iosIpaSize'])
+          assert set(p.iterdir()) == {apk, ipa, af, af_i, mf}
+          print(f'Verified {apk.name}, {ipa.name}, both OTA bundles and manifest')
+          PY
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to replace it"
+            exit 1
+          fi
+          if git ls-remote --exit-code --refs origin "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag $TAG already exists; refusing to replace it"
+            exit 1
+          else
+            STATUS=$?
+            if [ "$STATUS" -ne 2 ]; then exit "$STATUS"; fi
+          fi
+          cat > "$RUNNER_TEMP/gdou-release-notes.md" <<'EOF'
+          海大课表性能与稳定性预发布版。
+
+          - 课表跨天和返回前台时会及时刷新；减少重复计算并加快课表差异比对。
+          - 改善 Android 桌面小组件刷新及其课表快照的稳定性。
+          - 包含 APK、侧载用 IPA、Android/iOS 热更新包和 SHA-256 清单。标有 `unsigned` 的 APK 需要签名；IPA 需要通过侧载工具重新签名。
+          - 热更新只替换 JavaScript，不包含 Android 小组件等原生改动；要体验完整更新，请安装新版。此预发布不更新正式渠道和 AltStore 源。
+          EOF
+          gh release create "$TAG" dist/* --draft --prerelease --target "$GITHUB_SHA" --title "海大课表 $TAG" --notes-file "$RUNNER_TEMP/gdou-release-notes.md"
+          test "$(gh release view "$TAG" --json assets --jq '.assets | length')" -eq 5
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets
