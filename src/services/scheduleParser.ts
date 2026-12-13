@@ -50,10 +50,10 @@ export function parseWeekExpression(zcd: string): number[] {
       const start = parseInt(rangeMatch[1], 10);
       const end = parseInt(rangeMatch[2], 10);
       if (Number.isFinite(start) && Number.isFinite(end) && start <= end) {
-        for (let w = start; w <= end; w++) {
+        for (let w = Math.max(1, start); w <= Math.min(30, end); w++) {
           if (isOdd && w % 2 === 0) continue;
           if (isEven && w % 2 !== 0) continue;
-          if (w >= 1 && w <= 30) weeks.add(w);
+          weeks.add(w);
         }
       }
       continue;
@@ -230,7 +230,7 @@ export function parseDayOfWeek(xqj: unknown): number | null {
     星期六: 6, 周六: 6, 六: 6,
     星期日: 7, 星期天: 7, 周日: 7, 周天: 7, 日: 7, 天: 7,
   };
-  return map[str] ?? null;
+  return Object.prototype.hasOwnProperty.call(map, str) ? map[str] : null;
 }
 
 interface RawZfCourse {
@@ -278,12 +278,14 @@ export function parseZfScheduleResponse(raw: unknown): {
   const seen = new Set<string>();
   const usedIds = new Map<string, number>();
   const courses: CourseItem[] = [];
+  const slots = new Map<string, CourseItem>();
   const warnings: string[] = [];
   let campusId: string | undefined;
   let campusName: string | undefined;
 
   for (let idx = 0; idx < kbList.length; idx++) {
     const item = kbList[idx];
+    if (!item || typeof item !== 'object') continue;
     const name = firstNonEmpty(item.kcmc);
     if (!name) continue;
 
@@ -324,24 +326,16 @@ export function parseZfScheduleResponse(raw: unknown): {
     const effStart = sectionRange?.startSection ?? 0;
     const effEnd = sectionRange?.endSection ?? 0;
 
-    const dedupKey = `${name}|${effDay}|${effStart}-${effEnd}|${weekText}|${location}|${teacher}`;
+    // Serialize the tuple rather than joining with a delimiter: course names and rooms
+    // can contain punctuation, and two different course codes must remain distinct.
+    const slotKey = JSON.stringify([name, code, effDay, effStart, effEnd, location, teacher]);
+    const dedupKey = JSON.stringify([slotKey, weekText]);
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
 
-    // Merge disjoint week segments of the exact same course/slot/room/teacher into one CourseItem
-    // so multi-segment courses (e.g. "1-4周" + "6-16周") never split into fake self-overlaps
-    if (!parseWarning && effDay >= 1 && effStart >= 1 && weeks.length > 0) {
-      const mergeTarget = courses.find(
-        (existing) =>
-          !existing.parseWarning &&
-          existing.name === name &&
-          existing.code === code &&
-          existing.dayOfWeek === effDay &&
-          existing.startSection === effStart &&
-          existing.endSection === effEnd &&
-          existing.location === location &&
-          existing.teacher === teacher
-      );
+    // Preserve the first course's id/order when another row adds weeks to the same slot.
+    if (!parseWarning) {
+      const mergeTarget = slots.get(slotKey);
       if (mergeTarget) {
         const mergedWeeks = Array.from(new Set([...mergeTarget.weeks, ...weeks])).sort(
           (a, b) => a - b
@@ -375,7 +369,7 @@ export function parseZfScheduleResponse(raw: unknown): {
     usedIds.set(baseId, prevCount + 1);
     const id = prevCount === 0 ? baseId : `${baseId}-${prevCount}`;
 
-    courses.push({
+    const course: CourseItem = {
       id,
       name,
       code,
@@ -391,7 +385,9 @@ export function parseZfScheduleResponse(raw: unknown): {
       classGroup,
       colorIndex: stableColorIndex(name),
       parseWarning,
-    });
+    };
+    courses.push(course);
+    if (!parseWarning) slots.set(slotKey, course);
   }
 
   let termLabel: string | undefined;

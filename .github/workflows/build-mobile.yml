@@ -12,7 +12,7 @@ on:
     tags: [ 'v*' ]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   quality-gate:
@@ -30,6 +30,9 @@ jobs:
 
       - name: Install dependencies (strict lockfile)
         run: npm ci
+
+      - name: Run release, schedule data and schedule display regressions
+        run: node --import tsx --test scripts/tests/releaseMetadata.test.mjs scripts/tests/scheduleDataReview.test.ts scripts/tests/scheduleDashboard.test.ts
 
       - name: Static code quality lint
         run: npm run lint
@@ -469,35 +472,39 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Sync exact IPA size into altstore-source.json & commit [skip ci]
+      - name: Resolve version from triggering source and sync exact AltStore IPA size
         run: |
-          APP_VERSION=$(node -p "require('./app.json').expo.version")
-          TAG="v${APP_VERSION}"
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          IPA_PATH="dist/haida-schedule-${TAG}-ios-unsigned.ipa"
-          if [ -f "$IPA_PATH" ]; then
-            IPA_SIZE=$(stat -c%s "$IPA_PATH")
-            echo "Exact IPA size: $IPA_SIZE"
-            node -e '
-              const fs = require("fs");
-              const size = Number(process.argv[1]);
-              const ver = process.argv[2];
-              const src = JSON.parse(fs.readFileSync("altstore-source.json", "utf8"));
-              if (src.apps && src.apps[0]) {
-                src.apps[0].size = size;
-                const entry = (src.apps[0].versions || []).find((v) => v.version === ver);
-                if (entry) entry.size = size;
-              }
-              fs.writeFileSync("altstore-source.json", JSON.stringify(src, null, 2) + "\n", "utf8");
-            ' "$IPA_SIZE" "$APP_VERSION"
-            if ! git diff --quiet altstore-source.json; then
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add altstore-source.json
-              git commit -m "chore(release): sync exact ${TAG} IPA size (${IPA_SIZE}) in altstore-source.json [skip ci]"
-              git push origin main || echo "::warning::Could not push altstore-source.json size update to main (e.g. branch protection); continuing GitHub Release publish."
+          RELEASE_TEMP="$(mktemp -d)"
+          trap 'rm -rf "$RELEASE_TEMP"' EXIT
+          RELEASE_COMMIT=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          git show "${RELEASE_COMMIT}:app.json" > "$RELEASE_TEMP/app.json"
+          git show "${RELEASE_COMMIT}:scripts/release-metadata.mjs" > "$RELEASE_TEMP/release-metadata.mjs"
+          TAG=$(node "$RELEASE_TEMP/release-metadata.mjs" tag "$RELEASE_TEMP/app.json" "$GITHUB_REF")
+          APP_VERSION="${TAG#v}"
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            TAG_COMMIT=$(git rev-parse "refs/tags/${TAG}^{commit}")
+            if [ "$TAG_COMMIT" != "$RELEASE_COMMIT" ]; then
+              echo "::error::Tag $TAG points to another commit; refusing to replace its assets"
+              exit 1
             fi
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_COMMIT=$RELEASE_COMMIT" >> "$GITHUB_ENV"
+          IPA_PATH="dist/haida-schedule-${TAG}-ios-unsigned.ipa"
+          MANIFEST_PATH="dist/haida-schedule-${TAG}-ota-manifest.json"
+          if [ ! -s "$IPA_PATH" ] || [ ! -s "$MANIFEST_PATH" ]; then
+            echo "::error::Missing iOS IPA or OTA manifest for $TAG"
+            exit 1
+          fi
+          IPA_SIZE=$(stat -c%s "$IPA_PATH")
+          echo "Exact IPA size: $IPA_SIZE"
+          node "$RELEASE_TEMP/release-metadata.mjs" altstore altstore-source.json "$APP_VERSION" "$IPA_SIZE"
+          if ! git diff --quiet altstore-source.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add altstore-source.json
+            git commit -m "chore(release): sync exact ${TAG} IPA size (${IPA_SIZE}) in altstore-source.json [skip ci]"
+            git push origin main || echo "::warning::Could not push altstore-source.json size update to main (e.g. branch protection); continuing GitHub Release publish."
           fi
 
       - name: Create or update GitHub Release with APK, IPA, OTA bundles & manifest
@@ -505,17 +512,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh dist/
-          NOTES=$(node -e '
+          NOTES=$(git show "${RELEASE_COMMIT}:altstore-source.json" | node -e '
             const fs = require("fs");
-            const src = JSON.parse(fs.readFileSync("altstore-source.json", "utf8"));
-            const desc = src.apps?.[0]?.versionDescription || "海大课表新版本发布";
-            console.log(desc);
+            const src = JSON.parse(fs.readFileSync(0, "utf8"));
+            console.log(src.apps?.[0]?.versionDescription || "海大课表新版本发布");
           ')
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --clobber
             gh release edit "$RELEASE_TAG" --title "海大课表 ${RELEASE_TAG}" --notes "$NOTES"
           else
-            gh release create "$RELEASE_TAG" dist/* \
+            gh release create "$RELEASE_TAG" dist/* --target "$RELEASE_COMMIT" \
               --title "海大课表 ${RELEASE_TAG}" \
               --notes "$NOTES"
           fi
