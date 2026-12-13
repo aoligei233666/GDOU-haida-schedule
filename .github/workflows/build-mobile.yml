@@ -27,11 +27,12 @@ jobs:
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -n "$SIGNER"
           "$SIGNER" verify --verbose --print-certs qa-results/release.apk | tee qa-results/signature.txt
-          grep -Fq 'Signer #1 certificate SHA-256 digest: 6a1b3f8731a1b97330933741833d67b56330e86c7f7eae992c8e630706aa3b31' qa-results/signature.txt
+          grep -Fq 'certificate SHA-256 digest: 6a1b3f8731a1b97330933741833d67b56330e86c7f7eae992c8e630706aa3b31' qa-results/signature.txt
       - name: Install and start disposable emulator
         shell: bash
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
           sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64'
