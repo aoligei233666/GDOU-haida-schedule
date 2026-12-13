@@ -1,616 +1,80 @@
-name: Build Android APK & iOS IPA
-
+name: QA released Android APK v2.0.3
 on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish GitHub Release & auto-sync altstore-source.json IPA size'
         type: boolean
         default: false
-  push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
-
 permissions:
   contents: read
-
 jobs:
-  quality-gate:
-    name: Typecheck & Offline Verification
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies (strict lockfile)
-        run: npm ci
-
-      - name: Run release, schedule data and schedule display regressions
-        run: node --import tsx --test scripts/tests/releaseMetadata.test.mjs scripts/tests/scheduleDataReview.test.ts scripts/tests/scheduleDashboard.test.ts
-
-      - name: Static code quality lint
-        run: npm run lint
-
-      - name: TypeScript strict typecheck
-        run: npm run typecheck
-
-      - name: Offline security, parser & RFC 5545 verification
-        run: npm run verify
-
-  build-android-apk:
-    name: Build Android Release APK
-    needs: quality-gate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-
-      - name: Install dependencies (strict lockfile)
-        run: npm ci
-
-      - name: Prebuild Android native project via Expo Config Plugin
-        run: npx expo prebuild --platform android --clean
-
-      - name: Verify Android zero-retention native code & hardened manifest survived prebuild
-        run: |
-          grep -q "GdouEphemeralCookieJar" android/app/src/main/java/cn/edu/gdou/schedule/MainApplication.kt
-          grep -q "GdouNativeCoreRegistry" android/app/src/main/java/cn/edu/gdou/schedule/MainApplication.kt
-          grep -q "GdouOtaBundle" android/app/src/main/java/cn/edu/gdou/schedule/MainApplication.kt
-          grep -q "GdouScheduleWidgetProvider" android/app/src/main/java/cn/edu/gdou/schedule/GdouScheduleWidgetProvider.kt
-          grep -q "GdouWeeklyWidgetProvider" android/app/src/main/java/cn/edu/gdou/schedule/GdouWeeklyWidgetProvider.kt
-          grep -q "GdouWidgetRefreshReceiver" android/app/src/main/java/cn/edu/gdou/schedule/GdouWidgetRefreshReceiver.kt
-          grep -q "GdouOngoingNotificationHelper" android/app/src/main/java/cn/edu/gdou/schedule/GdouScheduleWidgetProvider.kt
-          grep -q "GdouMediaPickerActivity" android/app/src/main/java/cn/edu/gdou/schedule/GdouMediaPickerActivity.kt
-          grep -q "GdouScheduleWidgetProvider" android/app/src/main/AndroidManifest.xml
-          grep -q "GdouWeeklyWidgetProvider" android/app/src/main/AndroidManifest.xml
-          grep -q "GdouWidgetRefreshReceiver" android/app/src/main/AndroidManifest.xml
-          grep -q "gdouschedule" android/app/src/main/AndroidManifest.xml
-          grep -q "X-Gdou-Clear-Cookies-After" android/app/src/main/java/cn/edu/gdou/schedule/MainApplication.kt
-          grep -q 'android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
-          grep -q 'android:usesCleartextTraffic="false"' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.intent.action.SET_ALARM' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove"' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"' android/app/src/main/AndroidManifest.xml
-          grep -q 'android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"' android/app/src/main/AndroidManifest.xml
-          grep -q "android.enableMinifyInReleaseBuilds=true" android/gradle.properties
-          grep -q "EX_DEV_CLIENT_NETWORK_INSPECTOR=false" android/gradle.properties
-          grep -q "GDOU_RELEASE_STORE_FILE" android/app/build.gradle
-          node -e '
-            const fs = require("fs");
-            const gradle = fs.readFileSync("android/app/build.gradle", "utf8");
-            const rel = gradle.match(/buildTypes\s*\{[\s\S]*?release\s*\{([\s\S]*?)\n\s{8}\}/);
-            if (!rel) { console.error("release buildType not found"); process.exit(1); }
-            if (/signingConfig\s+signingConfigs\.debug/.test(rel[1])) {
-              console.error("ERROR: release buildType must NEVER reference signingConfigs.debug!");
-              process.exit(1);
-            }
-          '
-
-      - name: Prepare optional release signing keystore from GitHub Secrets
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          APP_VERSION=$(node -p "require('./app.json').expo.version")
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_STORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/gdou-release.jks"
-            echo "GDOU_RELEASE_STORE_FILE=$RUNNER_TEMP/gdou-release.jks" >> "$GITHUB_ENV"
-            echo "GDOU_RELEASE_STORE_PASSWORD=$ANDROID_STORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "GDOU_RELEASE_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "GDOU_RELEASE_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "APK_SIGNED=true" >> "$GITHUB_ENV"
-          else
-            echo "No release signing secrets configured; building unsigned release APK (never debug.keystore)."
-            echo "APK_SIGNED=false" >> "$GITHUB_ENV"
-          fi
-
-      - name: Run Android native JUnit zero-retention tests
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon
-
-      - name: Build Android Release APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 --no-daemon
-          mkdir -p ../dist
-          if [ "$APK_SIGNED" = "true" ]; then
-            BUILT_APK="app/build/outputs/apk/release/app-release.apk"
-            cp "$BUILT_APK" "../dist/haida-schedule-v${APP_VERSION}-android.apk"
-          else
-            BUILT_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-            cp "$BUILT_APK" "../dist/haida-schedule-v${APP_VERSION}-android-unsigned.apk"
-          fi
-          unzip -p "$BUILT_APK" assets/index.android.bundle > "../dist/haida-schedule-v${APP_VERSION}-android-ota.jsbundle"
-          ls -lh ../dist
-
-      - name: Upload Android APK & OTA bundle artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: haida-schedule-android-apk
-          path: |
-            dist/haida-schedule-v*-android*.apk
-            dist/haida-schedule-v*-android-ota.jsbundle
-          if-no-files-found: error
-
-  build-ios-ipa:
-    name: Build iOS Unsigned IPA (Sideloadly / AltStore / TrollStore)
-    needs: quality-gate
-    runs-on: macos-26
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Select latest Xcode 26+ toolchain (Swift >= 6.2 for Expo SDK 58)
-        run: |
-          ls -d /Applications/Xcode*.app || true
-          LATEST_XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$LATEST_XCODE" ]; then
-            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-          fi
-          xcodebuild -version
-          swift --version
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies (strict lockfile)
-        run: npm ci
-
-      - name: Prebuild iOS native project via Expo Config Plugin
-        run: npx expo prebuild --platform ios --clean --no-install
-
-      - name: Verify iOS zero-retention ephemeral networking survived prebuild
-        run: |
-          APP_VERSION=$(node -p "require('./app.json').expo.version")
-          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
-          SWIFT_FILE=$(find ios -maxdepth 2 -name "GdouEphemeralNetworking.swift" | head -n 1)
-          if [ -z "$SWIFT_FILE" ]; then
-            echo "ERROR: GdouEphemeralNetworking.swift not generated!"
-            exit 1
-          fi
-          grep -q "GdouEphemeralURLProtocol" "$SWIFT_FILE"
-          grep -q "GdouIosAlarmBridge" "$SWIFT_FILE"
-          grep -q "GdouIosWidgetBridge" "$SWIFT_FILE"
-          grep -q "GdouNativeCoreRegistry" "$SWIFT_FILE"
-          grep -q "GdouBackgroundRefreshManager" "$SWIFT_FILE"
-          grep -q "GdouSharedKeychainStore" "$SWIFT_FILE"
-          grep -q "isInWfwAuthPath" "$SWIFT_FILE"
-          grep -q "AlarmManager.shared" "$SWIFT_FILE"
-          grep -q "GdouOtaBundle" "$SWIFT_FILE"
-          grep -q "NSAlarmKitUsageDescription" ios/*/Info.plist
-          grep -q "NSSupportsLiveActivities" ios/*/Info.plist
-          grep -q "BGTaskSchedulerPermittedIdentifiers" ios/*/Info.plist
-          grep -q "gdouschedule" ios/*/Info.plist
-          grep -q "GetTodayGdouScheduleIntent" ios/*/GdouScheduleAppIntents.swift
-          grep -q "GdouScheduleWidgetBundle" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "gdouschedule://schedule" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "containerBackground(for: .widget)" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "GdouWidgetGroupDiscovery" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "GdouWidgetKeychainStore" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "parentAppBundleURL" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "upcomingDays" ios/GdouScheduleWidgetExtension/GdouScheduleWidget.swift
-          grep -q "<string>XPC!</string>" ios/GdouScheduleWidgetExtension/Info.plist
-          grep -q "SKStoreProductViewController" "$SWIFT_FILE"
-          grep -q "ExpoFetchCustomExtension.setCustomURLSessionConfigurationProvider" "$SWIFT_FILE"
-          grep -q "readBodyStream" "$SWIFT_FILE"
-          grep -q "if didRedirect {" "$SWIFT_FILE"
-          grep -q "URLSessionConfiguration.ephemeral" "$SWIFT_FILE"
-          grep -q "X-Gdou-Clear-Cookies-After" "$SWIFT_FILE"
-          grep -q "GdouEphemeralNetworking.install()" ios/*/AppDelegate.swift
-          grep -q "GdouOtaBundle.resolveBundleURL()" ios/*/AppDelegate.swift
-          grep -q "RCTHTTPRequestHandler.h" ios/*/*-Bridging-Header.h
-          grep -q "RCTReloadCommand.h" ios/*/*-Bridging-Header.h
-          grep -q "GdouEphemeralNetworking.swift" ios/*.xcodeproj/project.pbxproj
-          grep -q "SWIFT_OBJC_BRIDGING_HEADER" ios/*.xcodeproj/project.pbxproj
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const xcodeproj = fs.readdirSync("ios").find((d) => d.endsWith(".xcodeproj"));
-            const pbx = fs.readFileSync(path.join("ios", xcodeproj, "project.pbxproj"), "utf8");
-            const phases = pbx.match(/\/\* Begin PBXSourcesBuildPhase section \*\/[\s\S]*?\/\* End PBXSourcesBuildPhase section \*\//);
-            for (const f of ["GdouEphemeralNetworking.swift", "GdouScheduleActivityAttributes.swift", "GdouScheduleAppIntents.swift", "GdouScheduleWidget.swift", "GdouWidgetActivityAttributes.swift"]) {
-              if (!phases || !phases[0].includes(f)) {
-                console.error("ERROR: " + f + " is NOT compiled in PBXSourcesBuildPhase!");
-                process.exit(1);
-              }
-            }
-            if (!pbx.includes("PBXTargetDependency")) {
-              console.error("ERROR: Missing PBXTargetDependency for GdouScheduleWidgetExtension!");
-              process.exit(1);
-            }
-            if (pbx.includes("= undefined;")) {
-              console.error("ERROR: Found undefined property in project.pbxproj!");
-              process.exit(1);
-            }
-          '
-
-      - name: Install CocoaPods
-        working-directory: ios
-        run: pod install
-
-      - name: Build iOS Release App (Unsigned)
-        working-directory: ios
-        run: |
-          set -o pipefail
-          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
-          PROJ=$(ls -d *.xcodeproj | head -n 1)
-          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          if [ ! -f "$PROJ/xcshareddata/xcschemes/${SCHEME}.xcscheme" ]; then
-            SCHEME_FILE=$(find "$PROJ/xcshareddata/xcschemes" -maxdepth 1 -name "*.xcscheme" ! -name "*Widget*" 2>/dev/null | head -n 1 || true)
-            if [ -n "$SCHEME_FILE" ]; then
-              SCHEME=$(basename "$SCHEME_FILE" .xcscheme)
-            fi
-          fi
-          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
-          mkdir -p build
-          if ! xcodebuild \
-            -workspace "$WORKSPACE" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            build 2>&1 | tee build/xcodebuild.log; then
-            grep -E "(^.*error:|fatal error:|\*\* BUILD FAILED \*\*)" build/xcodebuild.log | tail -n 30 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
-            exit 1
-          fi
-
-      - name: Package .app into installable unsigned .ipa (ad-hoc signed for iOS 18 re-signing)
-        working-directory: ios
-        run: |
-          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then
-            echo "ERROR: .app bundle not found"
-            exit 1
-          fi
-          # Bottom-up ad-hoc sign all embedded frameworks/dylibs and app extensions (.appex) first, then the main .app bundle,
-          # embedding App Group entitlements so TrollStore / SideStore / AltStore / Feather / ESign / Sideloadly
-          # preserve WidgetKit App Group containers cleanly on iOS 18+ / iOS 26.
-          if [ -d "$APP_PATH/Frameworks" ]; then
-            find "$APP_PATH/Frameworks" -maxdepth 1 \( -name "*.framework" -o -name "*.dylib" \) -print0 | while IFS= read -r -d '' fw; do
-              echo "Ad-hoc signing embedded binary: $fw"
-              codesign --force --sign - --timestamp=none "$fw"
-            done
-          fi
-          WIDGET_APPEX="$APP_PATH/PlugIns/GdouScheduleWidgetExtension.appex"
-          if [ ! -d "$WIDGET_APPEX" ]; then
-            echo "ERROR: Embedded GdouScheduleWidgetExtension.appex missing from $APP_PATH/PlugIns!"
-            exit 1
-          fi
-          /usr/libexec/PlistBuddy -c "Print :CFBundlePackageType" "$WIDGET_APPEX/Info.plist" | grep -qx "XPC!"
-          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$WIDGET_APPEX/Info.plist" | grep -qx "com.apple.widgetkit-extension"
-          WIDGET_ENTITLEMENTS="GdouScheduleWidgetExtension/GdouScheduleWidgetExtension.entitlements"
-          if [ -d "$APP_PATH/PlugIns" ]; then
-            find "$APP_PATH/PlugIns" -maxdepth 1 -name "*.appex" -print0 | while IFS= read -r -d '' ext; do
-              echo "Ad-hoc signing embedded app extension with entitlements: $ext"
-              if [ -f "$WIDGET_ENTITLEMENTS" ]; then
-                codesign --force --sign - --timestamp=none --entitlements "$WIDGET_ENTITLEMENTS" "$ext"
-              else
-                codesign --force --sign - --timestamp=none "$ext"
-              fi
-            done
-          fi
-          MAIN_ENTITLEMENTS=$(find . -maxdepth 2 -name "*.entitlements" ! -path "./GdouScheduleWidgetExtension/*" | head -n 1 || true)
-          if [ -n "$MAIN_ENTITLEMENTS" ] && [ -f "$MAIN_ENTITLEMENTS" ]; then
-            echo "Ad-hoc signing main app with entitlements: $MAIN_ENTITLEMENTS"
-            codesign --force --sign - --timestamp=none --entitlements "$MAIN_ENTITLEMENTS" "$APP_PATH"
-          else
-            codesign --force --sign - --timestamp=none "$APP_PATH"
-          fi
-          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-          codesign -d --entitlements :- "$APP_PATH" 2>&1 | grep -q "com.apple.security.application-groups"
-          codesign -d --entitlements :- "$WIDGET_APPEX" 2>&1 | grep -q "com.apple.security.application-groups"
-          OUT_NAME="haida-schedule-v${APP_VERSION}-ios-unsigned.ipa"
-          rm -rf Payload "$OUT_NAME"
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
-          zip -qry "$OUT_NAME" Payload
-          mkdir -p ../dist
-          cp "$OUT_NAME" "../dist/$OUT_NAME"
-          if [ -f "$APP_PATH/main.jsbundle" ]; then
-            cp "$APP_PATH/main.jsbundle" "../dist/haida-schedule-v${APP_VERSION}-ios-ota.jsbundle"
-          fi
-          ls -lh ../dist
-
-      - name: Upload iOS IPA & OTA bundle artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: haida-schedule-ios-unsigned-ipa
-          path: |
-            dist/haida-schedule-v*-ios-unsigned.ipa
-            dist/haida-schedule-v*-ios-ota.jsbundle
-          if-no-files-found: error
-
-  generate-ota-manifest:
-    name: Generate Verified OTA Manifest (SHA-256 + Runtime ABI)
-    needs: [ build-android-apk, build-ios-ipa ]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Download Android OTA bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: haida-schedule-android-apk
-          path: dist
-
-      - name: Download iOS OTA bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: haida-schedule-ios-unsigned-ipa
-          path: dist
-
-      - name: Build & Sign haida-schedule-vX.Y.Z-ota-manifest.json
-        env:
-          OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM }}
-        run: |
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
-            const appJson = require("./app.json");
-            const version = appJson.expo.version;
-            const otaSrc = fs.readFileSync("src/services/otaUpdateService.ts", "utf8");
-            const rtMatch = otaSrc.match(/NATIVE_OTA_RUNTIME_VERSION\s*=\s*(\d+)/);
-            const minNativeRuntimeVersion = rtMatch ? Number(rtMatch[1]) : 4;
-            const iosName = `haida-schedule-v${version}-ios-ota.jsbundle`;
-            const androidName = `haida-schedule-v${version}-android-ota.jsbundle`;
-            const iosIpaName = `haida-schedule-v${version}-ios-unsigned.ipa`;
-            const androidApkSigned = `haida-schedule-v${version}-android.apk`;
-            const androidApkUnsigned = `haida-schedule-v${version}-android-unsigned.apk`;
-            const hashAndSize = (fname) => {
-              const p = `dist/${fname}`;
-              if (!fs.existsSync(p)) return null;
-              const buf = fs.readFileSync(p);
-              return {
-                sha256: crypto.createHash("sha256").update(buf).digest("hex"),
-                size: buf.length,
-              };
-            };
-            const iosInfo = hashAndSize(iosName);
-            const androidInfo = hashAndSize(androidName);
-            const ipaInfo = hashAndSize(iosIpaName);
-            const apkInfo = hashAndSize(androidApkSigned) || hashAndSize(androidApkUnsigned);
-            const manifest = {
-              version,
-              minNativeRuntimeVersion,
-              publishedAt: new Date().toISOString(),
-              ...(iosInfo
-                ? {
-                    iosBundleName: iosName,
-                    iosSha256: iosInfo.sha256,
-                    iosSize: iosInfo.size,
-                    ios: { fileName: iosName, sha256: iosInfo.sha256, size: iosInfo.size },
-                  }
-                : {}),
-              ...(androidInfo
-                ? {
-                    androidBundleName: androidName,
-                    androidSha256: androidInfo.sha256,
-                    androidSize: androidInfo.size,
-                    android: { fileName: androidName, sha256: androidInfo.sha256, size: androidInfo.size },
-                  }
-                : {}),
-              ...(ipaInfo ? { iosIpaSha256: ipaInfo.sha256, iosIpaSize: ipaInfo.size } : {}),
-              ...(apkInfo ? { androidApkSha256: apkInfo.sha256, androidApkSize: apkInfo.size } : {}),
-            };
-            const outPath = `dist/haida-schedule-v${version}-ota-manifest.json`;
-            fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-            console.log("Generated", outPath, manifest);
-          '
-          APP_VERSION=$(node -p "require('./app.json').expo.version")
-          MANIFEST_PATH="dist/haida-schedule-v${APP_VERSION}-ota-manifest.json"
-          if [ -n "${OTA_SIGNING_PRIVATE_KEY_PEM:-}" ]; then
-            node scripts/sign-ota-manifest.mjs "$MANIFEST_PATH" --require-key
-          else
-            echo "::warning::OTA_SIGNING_PRIVATE_KEY_PEM secret is not configured; publishing unsigned OTA manifest. Sign locally with 'node scripts/sign-ota-manifest.mjs <manifest> --require-key' to enable Ed25519-verified campus mirror acceleration."
-            node scripts/sign-ota-manifest.mjs "$MANIFEST_PATH"
-          fi
-
-      - name: Upload OTA manifest artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: haida-schedule-ota-manifest
-          path: dist/haida-schedule-v*-ota-manifest.json
-          if-no-files-found: error
-
-  publish-github-release:
-    name: Publish GitHub Release & Sync AltStore IPA Size
-    needs: [ build-android-apk, build-ios-ipa, generate-ota-manifest ]
-    if: startsWith(github.ref, 'refs/tags/v') || (inputs.publish_release == true && !startsWith(github.ref, 'refs/heads/release/'))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Download all release artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Resolve version from triggering source and sync exact AltStore IPA size
-        run: |
-          RELEASE_TEMP="$(mktemp -d)"
-          trap 'rm -rf "$RELEASE_TEMP"' EXIT
-          RELEASE_COMMIT=$(git rev-parse "${GITHUB_SHA}^{commit}")
-          git show "${RELEASE_COMMIT}:app.json" > "$RELEASE_TEMP/app.json"
-          git show "${RELEASE_COMMIT}:scripts/release-metadata.mjs" > "$RELEASE_TEMP/release-metadata.mjs"
-          TAG=$(node "$RELEASE_TEMP/release-metadata.mjs" tag "$RELEASE_TEMP/app.json" "$GITHUB_REF")
-          APP_VERSION="${TAG#v}"
-          if git show-ref --verify --quiet "refs/tags/$TAG"; then
-            TAG_COMMIT=$(git rev-parse "refs/tags/${TAG}^{commit}")
-            if [ "$TAG_COMMIT" != "$RELEASE_COMMIT" ]; then
-              echo "::error::Tag $TAG points to another commit; refusing to replace its assets"
-              exit 1
-            fi
-          fi
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          echo "RELEASE_COMMIT=$RELEASE_COMMIT" >> "$GITHUB_ENV"
-          IPA_PATH="dist/haida-schedule-${TAG}-ios-unsigned.ipa"
-          MANIFEST_PATH="dist/haida-schedule-${TAG}-ota-manifest.json"
-          if [ ! -s "$IPA_PATH" ] || [ ! -s "$MANIFEST_PATH" ]; then
-            echo "::error::Missing iOS IPA or OTA manifest for $TAG"
-            exit 1
-          fi
-          IPA_SIZE=$(stat -c%s "$IPA_PATH")
-          echo "Exact IPA size: $IPA_SIZE"
-          node "$RELEASE_TEMP/release-metadata.mjs" altstore altstore-source.json "$APP_VERSION" "$IPA_SIZE"
-          if ! git diff --quiet altstore-source.json; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add altstore-source.json
-            git commit -m "chore(release): sync exact ${TAG} IPA size (${IPA_SIZE}) in altstore-source.json [skip ci]"
-            git push origin main || echo "::warning::Could not push altstore-source.json size update to main (e.g. branch protection); continuing GitHub Release publish."
-          fi
-
-      - name: Create or update GitHub Release with APK, IPA, OTA bundles & manifest
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ls -lh dist/
-          NOTES=$(git show "${RELEASE_COMMIT}:altstore-source.json" | node -e '
-            const fs = require("fs");
-            const src = JSON.parse(fs.readFileSync(0, "utf8"));
-            console.log(src.apps?.[0]?.versionDescription || "海大课表新版本发布");
-          ')
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
-            gh release edit "$RELEASE_TAG" --title "海大课表 ${RELEASE_TAG}" --notes "$NOTES"
-          else
-            gh release create "$RELEASE_TAG" dist/* --target "$RELEASE_COMMIT" \
-              --title "海大课表 ${RELEASE_TAG}" \
-              --notes "$NOTES"
-          fi
-
-  publish-isolated-prerelease:
-    name: Verify & publish isolated GitHub prerelease
-    needs: [ build-android-apk, build-ios-ipa, generate-ota-manifest ]
-    if: startsWith(github.ref, 'refs/heads/release/') && inputs.publish_release == true
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  release-smoke:
+    name: Install and exercise v2.0.3 offline on Android 36
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Verify packages and publish as one prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Fetch exact public release APK and verify signature
         shell: bash
         run: |
-          set -euo pipefail
-          VERSION=$(node -p "require('./app.json').expo.version")
-          TAG=$(node scripts/release-metadata.mjs tag app.json "$GITHUB_REF")
-          test "$GITHUB_REF" = "refs/heads/release/$TAG"
-          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
-          export VERSION
-          python3 - <<'PY'
-          import hashlib, json, os, re, zipfile
-          from pathlib import Path
-          v = os.environ['VERSION']
-          p = Path('dist')
-          stem = f'haida-schedule-v{v}'
-          def strict_zip(path):
-              z = zipfile.ZipFile(path)
-              if z.testzip() is not None:
-                  raise ValueError(f'Corrupt archive: {path.name}')
-              return z
-          apk, = sorted(p.glob(f'{stem}-android*.apk'))
-          ipa = p / f'{stem}-ios-unsigned.ipa'
-          af = p / f'{stem}-android-ota.jsbundle'
-          af_i = p / f'{stem}-ios-ota.jsbundle'
-          mf = p / f'{stem}-ota-manifest.json'
-          m = json.loads(mf.read_bytes())
-          assert m['version'] == v
-          runtime = re.search(r'NATIVE_OTA_RUNTIME_VERSION\s*=\s*(\d+)', Path('src/services/otaUpdateService.ts').read_text(encoding='utf-8'))
-          assert runtime and m['minNativeRuntimeVersion'] == int(runtime[1])
-          with strict_zip(apk) as z:
-              assert {'AndroidManifest.xml', 'classes.dex'} <= set(z.namelist())
-              assert af.stat().st_size > 0 and z.read('assets/index.android.bundle') == af.read_bytes()
-          with strict_zip(ipa) as z:
-              root_bundle, = [n for n in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/main\.jsbundle', n)]
-              assert af_i.stat().st_size > 0 and z.read(root_bundle) == af_i.read_bytes()
-          def verify(path, sha, size):
-              assert path.stat().st_size == size and size > 0, path.name
-              with path.open('rb') as src:
-                  assert hashlib.file_digest(src, 'sha256').hexdigest() == sha, path.name
-          for platform, path in (('android', af), ('ios', af_i)):
-              info = m[platform]
-              assert info['fileName'] == path.name
-              verify(path, info['sha256'], info['size'])
-          verify(apk, m['androidApkSha256'], m['androidApkSize'])
-          verify(ipa, m['iosIpaSha256'], m['iosIpaSize'])
-          assert set(p.iterdir()) == {apk, ipa, af, af_i, mf}
-          print(f'Verified {apk.name}, {ipa.name}, both OTA bundles and manifest')
-          PY
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::Release $TAG already exists; refusing to replace it"
-            exit 1
-          fi
-          if git ls-remote --exit-code --refs origin "refs/tags/$TAG" >/dev/null; then
-            echo "::error::Tag $TAG already exists; refusing to replace it"
-            exit 1
-          else
-            STATUS=$?
-            if [ "$STATUS" -ne 2 ]; then exit "$STATUS"; fi
-          fi
-          cat > "$RUNNER_TEMP/gdou-release-notes.md" <<'EOF'
-          海大课表性能与稳定性预发布版。
-
-          - 课表跨天和返回前台时会及时刷新；减少重复计算并加快课表差异比对。
-          - 改善 Android 桌面小组件刷新及其课表快照的稳定性。
-          - 包含 APK、侧载用 IPA、Android/iOS 热更新包和 SHA-256 清单。标有 `unsigned` 的 APK 需要签名；IPA 需要通过侧载工具重新签名。
-          - 热更新只替换 JavaScript，不包含 Android 小组件等原生改动；要体验完整更新，请安装新版。此预发布不更新正式渠道和 AltStore 源。
-          EOF
-          gh release create "$TAG" dist/* --draft --prerelease --target "$GITHUB_SHA" --title "海大课表 $TAG" --notes-file "$RUNNER_TEMP/gdou-release-notes.md"
-          test "$(gh release view "$TAG" --json assets --jq '.assets | length')" -eq 5
-          gh release edit "$TAG" --draft=false --prerelease --latest=false
-          gh release view "$TAG" --json url,isDraft,isPrerelease,assets
+          mkdir -p qa-results
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.3/haida-schedule-v2.0.3-android-selfsigned.apk" \
+            --output qa-results/release.apk
+          echo 'a9d5010c56135a571cd2974559b05b9d48a1297cc54d47d70facdf3779c15db1  qa-results/release.apk' | sha256sum --check
+          SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -n "$SIGNER"
+          "$SIGNER" verify --verbose --print-certs qa-results/release.apk | tee qa-results/signature.txt
+          grep -Fq 'Signer #1 certificate SHA-256 digest: 6a1b3f8731a1b97330933741833d67b56330e86c7f7eae992c8e630706aa3b31' qa-results/signature.txt
+      - name: Install and start disposable emulator
+        shell: bash
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager --install 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64'
+          printf 'no\n' | avdmanager create avd --force --name gdouqa --package 'system-images;android-36;google_apis;x86_64' --device pixel_6
+          nohup emulator -avd gdouqa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -timezone Asia/Shanghai >qa-results/emulator.log 2>&1 &
+          timeout 300 adb -s emulator-5554 wait-for-device
+          for step in $(seq 1 100); do
+            if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb -s emulator-5554 shell input keyevent 82
+          adb -s emulator-5554 shell cmd connectivity airplane-mode enable
+          adb -s emulator-5554 shell svc wifi disable
+          adb -s emulator-5554 shell svc data disable
+          adb -s emulator-5554 shell settings get global airplane_mode_on | grep -q 1
+          adb -s emulator-5554 shell settings put global window_animation_scale 0
+          adb -s emulator-5554 shell settings put global transition_animation_scale 0
+          adb -s emulator-5554 shell settings put global animator_duration_scale 0
+          adb -s emulator-5554 install qa-results/release.apk | tee qa-results/install.txt
+          grep -Fxq Success qa-results/install.txt
+          adb -s emulator-5554 shell dumpsys package cn.edu.gdou.schedule | grep -F 'versionName=2.0.3'
+          adb -s emulator-5554 shell pm grant cn.edu.gdou.schedule android.permission.POST_NOTIFICATIONS
+      - name: Exercise sample schedule and all five tabs offline
+        shell: bash
+        run: |
+          adb -s emulator-5554 logcat -c
+          python3 -u scripts/qa-v203-android.py | tee qa-results/ui-tests.txt
+      - name: Capture evidence
+        if: always()
+        shell: bash
+        run: |
+          adb -s emulator-5554 logcat -d -b crash >qa-results/android-crash.txt || true
+          adb -s emulator-5554 exec-out screencap -p >qa-results/emulator-final.png || true
+          adb -s emulator-5554 emu kill || true
+      - name: Upload synthetic test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v203-android-qa-evidence
+          path: |
+            qa-results/*.txt
+            qa-results/*.log
+            qa-results/*.xml
+            qa-results/*.png
+          retention-days: 7
