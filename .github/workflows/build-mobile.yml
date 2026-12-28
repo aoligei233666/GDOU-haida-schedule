@@ -9,7 +9,8 @@ on:
         default: false
   push:
     branches: [ main, master ]
-    tags: [ 'v*', '!v2.0.4' ]
+    # These releases are signed locally after CI. Do not overwrite their signed APKs on tag creation.
+    tags: [ 'v*', '!v2.0.4', '!v2.0.5' ]
 
 permissions:
   contents: read

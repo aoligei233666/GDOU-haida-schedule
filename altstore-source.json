@@ -20,30 +20,30 @@
       "iconURL": "https://raw.githubusercontent.com/aoligei233666/GDOU-haida-schedule/main/assets/icon.png",
       "tintColor": "#0284C7",
       "category": "utilities",
-      "version": "2.0.4",
-      "buildVersion": "17",
-      "versionDate": "2026-12-14",
-      "versionDescription": "v2.0.4 schedule performance and stability update. See the verified release asset for the final IPA byte size; this branch is not the live AltStore feed.",
-      "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.4/haida-schedule-v2.0.4-ios-unsigned.ipa",
-      "size": 12697373,
+      "version": "2.0.5",
+      "buildVersion": "18",
+      "versionDate": "2026-12-28",
+      "versionDescription": "海大课表 v2.0.5（构建号 18）\n\n- 本地课表读取失败时暂停保存，可重新读取，防止空记录覆盖原数据。\n- 备份恢复前校验课程、考试、成绩和归档，写入成功后才提示完成。换机恢复后需重新设置闹钟和作业提醒。\n- 考试查询失败时保留该学期的原有考试，异常课表响应不再覆盖本地课程。\n- 改进同步超时和取消处理，遇到账号锁定提示停止重试，按实际回执显示注销与清理结果。",
+      "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.5/haida-schedule-v2.0.5-ios-unsigned.ipa",
+      "size": 12725097,
       "minOSVersion": "16.4",
       "versions": [
+        {
+          "version": "2.0.5",
+          "buildVersion": "18",
+          "date": "2026-12-28",
+          "localizedDescription": "海大课表 v2.0.5（构建号 18）\n\n- 本地课表读取失败时暂停保存，可重新读取，防止空记录覆盖原数据。\n- 备份恢复前校验课程、考试、成绩和归档，写入成功后才提示完成。换机恢复后需重新设置闹钟和作业提醒。\n- 考试查询失败时保留该学期的原有考试，异常课表响应不再覆盖本地课程。\n- 改进同步超时和取消处理，遇到账号锁定提示停止重试，按实际回执显示注销与清理结果。",
+          "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.5/haida-schedule-v2.0.5-ios-unsigned.ipa",
+          "size": 12725097,
+          "minOSVersion": "16.4"
+        },
         {
           "version": "2.0.4",
           "buildVersion": "17",
           "date": "2026-12-14",
-          "localizedDescription": "v2.0.4 schedule performance and stability update. See the verified release asset for the final IPA byte size; this branch is not the live AltStore feed.",
+          "localizedDescription": "v2.0.4 修复正式版更新检测和热更新意外中断后的恢复问题，优化课表跨天刷新和 Android 小组件。",
           "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.4/haida-schedule-v2.0.4-ios-unsigned.ipa",
-          "size": 12697373,
-          "minOSVersion": "16.4"
-        },
-        {
-          "version": "2.0.3",
-          "buildVersion": "16",
-          "date": "2026-12-14",
-          "localizedDescription": "v2.0.3 performance and stability prerelease. IPA byte size is provisional on this build branch; see the GitHub release for the verified asset. The public AltStore feed is unchanged.",
-          "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.3/haida-schedule-v2.0.3-ios-unsigned.ipa",
-          "size": 12697373,
+          "size": 12725097,
           "minOSVersion": "16.4"
         },
         {

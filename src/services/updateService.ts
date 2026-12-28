@@ -40,30 +40,19 @@ export function buildCampusMirrorDownloadUrls(githubUrl: string): string[] {
   return CAMPUS_GITHUB_MIRROR_PREFIXES.map((prefix) => `${prefix}${clean}`);
 }
 
-/**
- * Concise summary of current v2.0.2 improvements & bug fixes shown directly in Settings -> Update Card.
- */
 export const CURRENT_VERSION_HIGHLIGHTS: string[] = [
-  'iPhone 与全量深色模式彻底闭环：补齐设置页、课程详情、教务同步、热更新及全部 7 个工具/外观/情侣弹窗的深色主题与原生 UIWindow 风格同步，接入 LaunchScreen 平滑过渡并消除情侣模式灵动岛顶部色差',
-  'iOS 键盘、安全区与小屏交互精修：全量弹窗补齐 KeyboardAvoidingView 与底部 Home Indicator 安全区留白，修复 iOS 连续 Modal 切换丢弹窗问题、窄屏周网格/按钮折行与课表海报导出顶部裁切',
-  '原生 iOS/Android 内核深度加固：修复 iOS OTA 热重载双运行时与容器迁移失效，锁护 URLProtocol 并发安全与登出清 Cookie 链路，升级小组件/灵动岛实时倒计时与后台刷新，修复过期一次性 AlarmKit 闹钟误转循环',
-  '教务解析、校历、闹钟与 OTA 安全全面修复：修复 pre-term 假期周次、单双周括号解析、空教室/成绩去重、调休闹钟与日历冲突、OTA 版本防回放/防降级校验与全量零留存脱敏加固',
+  '本地课表读取失败时暂停保存，可重新读取，防止空记录覆盖原数据。',
+  '备份恢复前校验课程、考试、成绩和归档，写入成功后才提示完成。换机恢复后需重新设置闹钟和作业提醒。',
+  '考试查询失败时保留该学期的原有考试，异常课表响应不再覆盖本地课程。',
+  '改进同步超时和取消处理，遇到账号锁定提示停止重试，按实际回执显示注销与清理结果。',
 ];
 
 export function getPlatformVersionHighlights(platformOs: string): string[] {
   if (platformOs === 'android') {
-    return [
-      '全应用深色模式与小屏精修：设置页与全部弹窗彻底切换深色海洋配色，优化窄屏按钮与键盘防遮挡体验，修复海报导出顶部裁切',
-      'Android 原生组件与权限加固：新增纯白单色状态栏通知图标、加固相册选择器与 MediaStore 清理、优化系统时钟批量写入与一周滚动挂件周次同步',
-      '教务解析、校历与安全加固：修复假期/调休边界、单双周与成绩去重、OTA 防降级校验与串行注销清 Cookie（保持 Runtime v4 支持旧版热更新）',
-    ];
+    return [...CURRENT_VERSION_HIGHLIGHTS, '沿用 v2.0.4 的 APK 签名，使用相同签名的旧版可覆盖安装。'];
   }
   if (platformOs === 'ios') {
-    return [
-      'iPhone 深色模式、灵动岛安全区与 Modal 全面修复：所有页面与弹窗统一深色主题并联动原生键盘/Alert 深色外观，修复连续弹窗切换、窄屏周选择器和海报裁切',
-      'iOS 原生 OTA / 网络 / 挂件 / 灵动岛内核升级：采用 RCTReloadCommand 干净重载消除双运行时，URLProtocol 全锁防护，小组件/灵动岛新增动态倒计时与常亮屏适配，修复 AlarmKit 过期一次性闹钟',
-      '教务解析、校历、零留存与 OTA 防回放加固（保持 Runtime v4 兼容，建议新装 v2.0.2 IPA 获取全部原生修复）',
-    ];
+    return [...CURRENT_VERSION_HIGHLIGHTS, '侧载 IPA 需要使用 AltStore、SideStore 等工具重新签名。'];
   }
   return CURRENT_VERSION_HIGHLIGHTS;
 }
