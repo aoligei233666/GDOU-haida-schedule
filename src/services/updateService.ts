@@ -479,7 +479,7 @@ export async function checkForAppUpdate(
     const listResp = await fetchGithubJson(GITHUB_RELEASES_LIST_API_URL, currentVersion, options);
     if (listResp.ok) {
       const list = listResp.data as GitHubReleasePayload[];
-      const firstValid = Array.isArray(list) ? list.find((r) => r && !r.draft) : undefined;
+      const firstValid = Array.isArray(list) ? list.find((r) => r && !r.draft && !r.prerelease) : undefined;
       if (firstValid) {
         release = firstValid;
       }

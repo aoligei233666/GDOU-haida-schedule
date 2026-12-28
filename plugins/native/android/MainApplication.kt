@@ -380,7 +380,14 @@ private object GdouOtaBundle {
     try {
       val otaDir = File(context.filesDir, OTA_DIR)
       val stateFile = File(otaDir, STATE_FILE)
-      if (!stateFile.exists()) return null
+      val pending = File(otaDir, "active-ota.pending.json")
+      // Only the interrupted state switch has BOTH markers. A stale backup is inert.
+      if (!stateFile.exists()) {
+        val previous = File(otaDir, "active-ota.previous.json")
+        if (!pending.isFile || !previous.isFile || !previous.renameTo(stateFile)) return null
+      }
+      // Invalidate recovery before any rollback, even if recursive deletion is interrupted.
+      if (pending.exists() && !pending.delete()) return null
 
       val json = JSONObject(stateFile.readText(Charsets.UTF_8))
       val baseNativeVersion = json.optString("baseNativeVersion", "")
@@ -416,7 +423,10 @@ private object GdouOtaBundle {
           return null
         }
         json.put("bootAttempts", attempts + 1)
-        stateFile.writeText(json.toString(2), Charsets.UTF_8)
+        // Do not truncate the last valid state if the boot counter write fails.
+        val bootState = File(otaDir, "active-ota.boot.tmp")
+        bootState.writeText(json.toString(2), Charsets.UTF_8)
+        if (!bootState.renameTo(stateFile)) return null
       }
 
       Log.i("GdouOta", "Loading GitHub OTA bundle v${json.optString("otaVersion")} from ${bundleFile.name}")

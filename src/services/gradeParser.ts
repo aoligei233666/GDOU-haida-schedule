@@ -130,7 +130,7 @@ export function parseZfGradesResponse(raw: unknown): GradeItem[] {
     const scoreText = firstNonEmpty(item.cj, item.bfzcj);
     const bfzRaw = firstNonEmpty(item.bfzcj, item.cj);
     const bfzNum = bfzRaw ? parseFloat(bfzRaw) : NaN;
-    const mapped = TEXT_SCORE_MAP[scoreText];
+    const mapped = Object.prototype.hasOwnProperty.call(TEXT_SCORE_MAP, scoreText) ? TEXT_SCORE_MAP[scoreText] : undefined;
 
     const scoreEstimated = !Number.isFinite(bfzNum) && Boolean(mapped);
     const numericScore = Number.isFinite(bfzNum)

@@ -257,22 +257,21 @@ function withGdouAndroidNativeFiles(config) {
 
       const pkgDir = path.join(androidRoot, 'app', 'src', 'main', 'java', 'cn', 'edu', 'gdou', 'schedule');
       fs.mkdirSync(pkgDir, { recursive: true });
-      for (const ktFile of [
+      for (const nativeFile of [
         'GdouScheduleWidgetProvider.kt',
         'GdouWeeklyWidgetProvider.kt',
         'GdouWidgetRefreshReceiver.kt',
+        'GdouWidgetRefreshClock.java',
         'GdouMediaPickerActivity.kt',
       ]) {
-        fs.writeFileSync(path.join(pkgDir, ktFile), readAndroidNative(ktFile), 'utf8');
+        fs.writeFileSync(path.join(pkgDir, nativeFile), readAndroidNative(nativeFile), 'utf8');
       }
 
       const testPkgDir = path.join(androidRoot, 'app', 'src', 'test', 'java', 'cn', 'edu', 'gdou', 'schedule');
       fs.mkdirSync(testPkgDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(testPkgDir, 'GdouEphemeralCookieJarTest.kt'),
-        readAndroidNative(path.join('test', 'GdouEphemeralCookieJarTest.kt')),
-        'utf8'
-      );
+      for (const testFile of ['GdouEphemeralCookieJarTest.kt', 'GdouWidgetRefreshClockTest.java']) {
+        fs.writeFileSync(path.join(testPkgDir, testFile), readAndroidNative(path.join('test', testFile)), 'utf8');
+      }
 
       const resDir = path.join(androidRoot, 'app', 'src', 'main', 'res');
       fs.mkdirSync(path.join(resDir, 'drawable'), { recursive: true });

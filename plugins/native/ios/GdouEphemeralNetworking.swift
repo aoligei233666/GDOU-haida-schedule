@@ -397,6 +397,21 @@ enum GdouOtaBundle {
     }
     let otaDir = docsDir.appendingPathComponent(otaDirName, isDirectory: true)
     let stateURL = otaDir.appendingPathComponent(stateFileName, isDirectory: false)
+    let pending = otaDir.appendingPathComponent("active-ota.pending.json")
+    // Only the interrupted state switch has BOTH markers. A stale backup is inert.
+    if !fm.fileExists(atPath: stateURL.path) {
+      let previous = otaDir.appendingPathComponent("active-ota.previous.json")
+      guard fm.fileExists(atPath: pending.path), fm.fileExists(atPath: previous.path) else { return nil }
+      do {
+        try fm.moveItem(at: previous, to: stateURL)
+      } catch { return nil }
+    }
+    // Invalidate recovery before any rollback, even if directory deletion is interrupted.
+    if fm.fileExists(atPath: pending.path) {
+      do {
+        try fm.removeItem(at: pending)
+      } catch { return nil }
+    }
     guard fm.fileExists(atPath: stateURL.path),
           let rawData = try? Data(contentsOf: stateURL),
           var json = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {

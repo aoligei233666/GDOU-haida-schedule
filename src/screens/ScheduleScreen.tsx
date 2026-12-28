@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Image,
   PanResponder,
   Platform,
@@ -30,6 +31,7 @@ import {
   WALLPAPER_PRESETS,
 } from '../constants/gdouTimetable';
 import {
+  formatIsoLocalDate,
   getCoursesForDate,
   resolveEffectiveScheduleDate,
 } from '../services/academicCalendar';
@@ -41,10 +43,8 @@ import { openSystemClockOrGuide, showAlarmErrorAlert } from '../services/alarmUi
 import { syncAllCoursesToCalendar } from '../services/calendarService';
 import {
   buildExamWeeksSummary,
-  getExamsForDate,
   getShortExamBadgeLabel,
   mergeExamsIntoTimetableSlots,
-  projectExamsForWeek,
   TimetableExamSlot,
 } from '../services/examScheduleMapper';
 import { resolveWallpaperDisplayUri } from '../services/nativeWidgetBridge';
@@ -79,6 +79,9 @@ import {
   TermArchiveSnapshot,
 } from '../types/models';
 
+import { dashboardTransitionTimes, selectDayExams, selectWeekExams, startDashboardClock } from './scheduleDashboard';
+
+const EMPTY_COURSES: CourseItem[] = [];
 const TIME_COL_WIDTH = 46;
 const ROW_HEIGHT = 62;
 const MIN_VISIBLE_SECTIONS = 12;
@@ -201,12 +204,27 @@ export const ScheduleScreen: React.FC<Props> = ({
 }) => {
   const { colors, coursePalette, isDark } = useAppTheme();
   const { width: screenWidth } = useWindowDimensions();
+  const [viewMode, setViewMode] = useState<ScheduleViewMode>('mine');
+  const periods = useMemo(() => getActivePeriods(settings), [settings]);
+  const nextTransition = useMemo(
+    () => dashboardTransitionTimes(exams, viewMode !== 'mine' && coupleSchedule ? periods : []),
+    [exams, viewMode, coupleSchedule, periods]
+  );
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const setForeground = startDashboardClock(setNow, { nextTransition });
+    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    setForeground(AppState.currentState == null || AppState.currentState === 'active');
+    return () => {
+      subscription.remove();
+      setForeground(false);
+    };
+  }, [nextTransition]);
   const currentWeek = useMemo(
-    () => Math.min(settings.totalWeeks, Math.max(1, computeTermWeek(settings.termStartDate))),
-    [settings.termStartDate, settings.totalWeeks]
+    () => Math.min(settings.totalWeeks, Math.max(1, computeTermWeek(settings.termStartDate, now))),
+    [settings.termStartDate, settings.totalWeeks, now]
   );
   const [selectedWeek, setSelectedWeek] = useState<number>(currentWeek);
-  const [viewMode, setViewMode] = useState<ScheduleViewMode>('mine');
   const [activeModalCourses, setActiveModalCourses] = useState<CourseItem[]>([]);
   const [activeExamModalPayload, setActiveExamModalPayload] =
     useState<ActiveExamModalPayload | null>(null);
@@ -282,21 +300,20 @@ export const ScheduleScreen: React.FC<Props> = ({
   }, [coupleSchedule, viewMode]);
 
   const partnerName = coupleSchedule?.partnerName || 'TA';
-  const partnerCourses = coupleSchedule?.courses ?? [];
+  const partnerCourses = coupleSchedule?.courses ?? EMPTY_COURSES;
   const showNonCurrentWeek = settings.showNonCurrentWeekCourses !== false;
   const showExamsInSchedule = settings.showExamsInSchedule !== false;
 
-  const periods = useMemo(() => getActivePeriods(settings), [settings]);
   const examWeeksSummary = useMemo(
-    () => buildExamWeeksSummary(exams, settings.termStartDate, periods),
-    [exams, settings.termStartDate, periods]
+    () => buildExamWeeksSummary(exams, settings.termStartDate, periods, now),
+    [exams, settings.termStartDate, periods, now]
   );
   const weekExams = useMemo(
     () =>
       showExamsInSchedule && viewMode !== 'partner'
-        ? projectExamsForWeek(exams, selectedWeek, settings.termStartDate, periods)
+        ? selectWeekExams(examWeeksSummary.projected, selectedWeek)
         : [],
-    [exams, selectedWeek, settings.termStartDate, periods, showExamsInSchedule, viewMode]
+    [examWeeksSummary.projected, selectedWeek, showExamsInSchedule, viewMode]
   );
   const dayExamCounts = useMemo(() => {
     const counts = [0, 0, 0, 0, 0, 0, 0];
@@ -316,7 +333,7 @@ export const ScheduleScreen: React.FC<Props> = ({
     return Math.max(MIN_VISIBLE_SECTIONS, maxCourseSec, maxExamSec, maxPeriodSec);
   }, [courses, partnerCourses, weekExams, periods]);
 
-  const todayDow = getTodayDayOfWeek();
+  const todayDow = getTodayDayOfWeek(now);
   const isCompactPhone = screenWidth < 385;
   const timeColWidth = screenWidth <= 350 ? 40 : TIME_COL_WIDTH;
   const gridRightPad = screenWidth <= 350 ? 6 : 12;
@@ -414,19 +431,22 @@ export const ScheduleScreen: React.FC<Props> = ({
   );
 
   const coupleInsights = useMemo(() => {
-    if (!coupleSchedule) return null;
+    if (!coupleSchedule || viewMode === 'mine') return null;
     return computeCoupleScheduleInsights({
       myCourses: courses,
       partnerCourses,
       partnerName,
       selectedWeek,
       currentWeek,
+      now,
       periods,
       termStartDate: settings.termStartDate,
       totalWeeks: settings.totalWeeks,
       calendarOverrides: settings.calendarOverrides,
     });
   }, [
+    viewMode,
+    now,
     coupleSchedule,
     courses,
     partnerCourses,
@@ -446,7 +466,7 @@ export const ScheduleScreen: React.FC<Props> = ({
 
   const todayResolvedData = useMemo(() => {
     const base = viewMode === 'partner' ? partnerCourses : courses;
-    const res = getCoursesForDate(base, new Date(), settings);
+    const res = getCoursesForDate(base, now, settings);
     return {
       resolved: res.resolved,
       courses: res.courses.map((c) => ({
@@ -454,15 +474,15 @@ export const ScheduleScreen: React.FC<Props> = ({
         ownerTag: viewMode === 'partner' ? ('partner' as const) : ('mine' as const),
       })),
     };
-  }, [courses, partnerCourses, viewMode, settings]);
+  }, [courses, partnerCourses, viewMode, settings, now]);
   const todayCourses = todayResolvedData.courses;
 
   const todayExams = useMemo(
     () =>
       showExamsInSchedule && viewMode !== 'partner'
-        ? getExamsForDate(exams, new Date(), settings.termStartDate, periods)
+        ? selectDayExams(examWeeksSummary.projected, formatIsoLocalDate(now))
         : [],
-    [exams, settings.termStartDate, periods, showExamsInSchedule, viewMode]
+    [examWeeksSummary.projected, now, showExamsInSchedule, viewMode]
   );
 
   const handleToggleNonCurrentWeek = () => {

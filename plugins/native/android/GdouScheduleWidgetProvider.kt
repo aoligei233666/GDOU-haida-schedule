@@ -77,7 +77,7 @@ class GdouScheduleWidgetProvider : AppWidgetProvider() {
     newOptions: Bundle
   ) {
     super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-    updateSingleWidget(context, appWidgetManager, appWidgetId)
+    updateSingleWidget(context, appWidgetManager, appWidgetId, GdouWidgetStore.readPayload(context))
   }
 
   override fun onUpdate(
@@ -85,8 +85,10 @@ class GdouScheduleWidgetProvider : AppWidgetProvider() {
     appWidgetManager: AppWidgetManager,
     appWidgetIds: IntArray
   ) {
+    if (appWidgetIds.isEmpty()) return
+    val payload = GdouWidgetStore.readPayload(context)
     for (widgetId in appWidgetIds) {
-      updateSingleWidget(context, appWidgetManager, widgetId)
+      updateSingleWidget(context, appWidgetManager, widgetId, payload)
     }
   }
 
@@ -114,14 +116,14 @@ class GdouScheduleWidgetProvider : AppWidgetProvider() {
       }
     }
 
-    fun updateAllWidgets(context: Context) {
+    fun updateAllWidgets(context: Context, payload: JSONObject? = GdouWidgetStore.readPayload(context)) {
       try {
         val manager = AppWidgetManager.getInstance(context)
         val ids = manager.getAppWidgetIds(
           ComponentName(context, GdouScheduleWidgetProvider::class.java)
         )
         for (id in ids) {
-          updateSingleWidget(context, manager, id)
+          updateSingleWidget(context, manager, id, payload)
         }
       } catch (err: Throwable) {
         Log.w("GdouWidget", "updateAllWidgets failed: ${err.message}")
@@ -131,11 +133,10 @@ class GdouScheduleWidgetProvider : AppWidgetProvider() {
     private fun updateSingleWidget(
       context: Context,
       manager: AppWidgetManager,
-      widgetId: Int
+      widgetId: Int,
+      payload: JSONObject?
     ) {
       val views = RemoteViews(context.packageName, R.layout.gdou_widget_schedule)
-      val payload = GdouWidgetStore.readPayload(context)
-
       if (payload != null) {
         val cal = Calendar.getInstance()
         val todayDateStr = String.format(
@@ -448,9 +449,7 @@ object GdouWidgetBridge {
       when {
         path.endsWith("/sync-widget") -> {
           GdouWidgetStore.savePayload(context, bodyText)
-          GdouScheduleWidgetProvider.updateAllWidgets(context)
-          GdouWeeklyWidgetProvider.updateAllWidgets(context)
-          GdouWidgetRefreshReceiver.scheduleNextRefresh(context)
+          GdouWidgetRefreshReceiver.refreshFromSnapshot(context)
           JSONObject().put("ok", true).toString()
         }
         path.endsWith("/ongoing-notification") -> {

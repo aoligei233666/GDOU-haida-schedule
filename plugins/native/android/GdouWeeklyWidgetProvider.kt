@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.widget.RemoteViews
 import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,8 +22,10 @@ import java.util.Locale
  */
 class GdouWeeklyWidgetProvider : AppWidgetProvider() {
   override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+    if (appWidgetIds.isEmpty()) return
+    val payload = GdouWidgetStore.readPayload(context)
     for (widgetId in appWidgetIds) {
-      updateWidget(context, appWidgetManager, widgetId)
+      updateWidget(context, appWidgetManager, widgetId, payload)
     }
   }
 
@@ -32,17 +35,16 @@ class GdouWeeklyWidgetProvider : AppWidgetProvider() {
   }
 
   companion object {
-    fun updateAllWidgets(context: Context) {
+    fun updateAllWidgets(context: Context, payload: JSONObject?) {
       val manager = AppWidgetManager.getInstance(context)
       val ids = manager.getAppWidgetIds(ComponentName(context, GdouWeeklyWidgetProvider::class.java))
       for (id in ids) {
-        updateWidget(context, manager, id)
+        updateWidget(context, manager, id, payload)
       }
     }
 
-    private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
+    private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int, payload: JSONObject?) {
       val views = RemoteViews(context.packageName, R.layout.gdou_widget_weekly)
-      val payload = GdouWidgetStore.readPayload(context)
       val todayDateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
       if (payload == null || payload.optInt("totalCourseCount", 0) == 0) {

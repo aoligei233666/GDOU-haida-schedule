@@ -4,6 +4,7 @@ import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
 import { Linking, Platform } from 'react-native';
 import { invokeNativeBridge } from './gdouNativeBridge';
+import { ACTIVE_STATE_FILE, activateVerifiedOta, commitOtaState, invalidateOtaJournal } from './otaActivation';
 import { SignedOtaManifestFields, verifyOtaManifestSignature } from './otaCrypto';
 import {
   buildAltStoreDirectInstallUrl,
@@ -25,7 +26,7 @@ import {
 export const NATIVE_OTA_RUNTIME_VERSION = 4;
 
 const OTA_DIR_NAME = 'gdou-ota';
-const ACTIVE_STATE_FILE = 'active-ota.json';
+let otaMutationInProgress = false;
 const INTERNAL_RELOAD_ENDPOINT = 'https://gdou-ota-internal.local/reload';
 const INTERNAL_STATUS_ENDPOINT = 'https://gdou-ota-internal.local/status';
 const INTERNAL_OPEN_STORE_ENDPOINT = 'https://gdou-ota-internal.local/open-store';
@@ -72,12 +73,8 @@ function getOtaDirectory(): Directory {
   return new Directory(Paths.document, OTA_DIR_NAME);
 }
 
-function getActiveStateFile(): File {
-  return new File(getOtaDirectory(), ACTIVE_STATE_FILE);
-}
-
-function getTargetBundleFileName(platformOs: string): string {
-  return platformOs === 'ios' ? 'main.jsbundle' : 'index.android.bundle';
+function openOtaFile(name: string): File {
+  return new File(getOtaDirectory(), name);
 }
 
 /**
@@ -85,7 +82,7 @@ function getTargetBundleFileName(platformOs: string): string {
  */
 export function readActiveOtaState(): ActiveOtaState | null {
   try {
-    const stateFile = getActiveStateFile();
+    const stateFile = openOtaFile(ACTIVE_STATE_FILE);
     if (!stateFile.exists) return null;
     const raw = stateFile.textSync();
     if (!raw) return null;
@@ -115,14 +112,13 @@ export function readActiveOtaState(): ActiveOtaState | null {
 export function confirmActiveOtaBootIfNeeded(): void {
   try {
     const current = readActiveOtaState();
-    if (!current || current.confirmed) return;
+    if (!current || current.confirmed || otaMutationInProgress) return;
     const next: ActiveOtaState = {
       ...current,
       bootAttempts: 0,
       confirmed: true,
     };
-    const stateFile = getActiveStateFile();
-    stateFile.writeSync(JSON.stringify(next, null, 2));
+    commitOtaState(openOtaFile, next);
   } catch {
     // Non-fatal on Expo Go / Web
   }
@@ -265,11 +261,14 @@ export async function triggerNativeOtaReload(): Promise<boolean> {
  * Remove any downloaded OTA bundle and revert back to the built-in IPA/APK bundle.
  */
 export async function clearOtaAndRollbackToEmbedded(): Promise<void> {
-  const dir = getOtaDirectory();
-  if (dir.exists) {
-    dir.delete();
-  }
-  await triggerNativeOtaReload();
+  return withExclusiveOtaMutation(async () => {
+    const dir = getOtaDirectory();
+    if (dir.exists) {
+      invalidateOtaJournal(openOtaFile);
+      dir.delete();
+    }
+    await triggerNativeOtaReload();
+  });
 }
 
 const MANIFEST_FETCH_TIMEOUT_MS = 12_000;
@@ -403,7 +402,7 @@ async function downloadFileWithOptionalMirrors(options: {
  * and Ed25519 signature verification, activate in `Paths.document/gdou-ota/`, and hot-reload!
  * Mirror acceleration is automatically enabled ONLY when Ed25519 signature verification passes.
  */
-export async function downloadAndApplyGithubOtaUpdate(options: {
+interface GithubOtaOptions {
   targetVersion: string;
   otaDownloadUrl: string;
   otaManifestUrl?: string | null;
@@ -413,7 +412,24 @@ export async function downloadAndApplyGithubOtaUpdate(options: {
   onProgress?: (info: TransferProgressInfo) => void;
   onStage?: (stage: OtaApplyStage) => void;
   signal?: AbortSignal;
-}): Promise<{ sha256: string; reloadedAutomatically: boolean; signatureVerified: boolean }> {
+}
+
+async function withExclusiveOtaMutation<T>(action: () => Promise<T>): Promise<T> {
+  // A second request must not replace a verified staging file or race a rollback.
+  if (otaMutationInProgress) throw new Error('热更新正在进行中，请稍后重试');
+  otaMutationInProgress = true;
+  try {
+    return await action();
+  } finally {
+    otaMutationInProgress = false;
+  }
+}
+
+export function downloadAndApplyGithubOtaUpdate(options: GithubOtaOptions) {
+  return withExclusiveOtaMutation(() => applyGithubOta(options));
+}
+
+async function applyGithubOta(options: GithubOtaOptions) {
   const {
     targetVersion,
     otaDownloadUrl,
@@ -514,28 +530,23 @@ export async function downloadAndApplyGithubOtaUpdate(options: {
     existingState?.baseNativeBuild ||
     fallbackNativeBuild;
 
-  if (signal?.aborted) throw createAbortError('更新已取消');
-  const finalFileName = getTargetBundleFileName(Platform.OS);
-  const activeBundleFile = new File(otaDir, finalFileName);
-  downloaded.moveSync(activeBundleFile, { overwrite: true });
-
-  const nextState: ActiveOtaState = {
+  if (signal?.aborted) throw createAbortError('热更新已取消');
+  const nextState: Omit<ActiveOtaState, 'bundleFileName'> = {
     otaVersion: normalizedTarget,
     baseNativeVersion,
     baseNativeBuild,
-    bundleFileName: finalFileName,
     sha256: computedSha256,
     installedAtIso: new Date().toISOString(),
     bootAttempts: 0,
     confirmed: false,
   };
 
-  const stateFile = getActiveStateFile();
-  stateFile.writeSync(JSON.stringify(nextState, null, 2));
+  const installedSize = downloaded.size;
+  activateVerifiedOta(openOtaFile, Platform.OS, downloaded, nextState);
 
   onProgress?.({
-    bytesWritten: activeBundleFile.size,
-    totalBytes: activeBundleFile.size,
+    bytesWritten: installedSize,
+    totalBytes: installedSize,
     fraction: 1,
   });
 
