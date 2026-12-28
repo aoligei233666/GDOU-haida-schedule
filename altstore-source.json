@@ -25,7 +25,7 @@
       "versionDate": "2026-12-28",
       "versionDescription": "海大课表 v2.0.5（构建号 18）\n\n- 本地课表读取失败时暂停保存，可重新读取，防止空记录覆盖原数据。\n- 备份恢复前校验课程、考试、成绩和归档，写入成功后才提示完成。换机恢复后需重新设置闹钟和作业提醒。\n- 考试查询失败时保留该学期的原有考试，异常课表响应不再覆盖本地课程。\n- 改进同步超时和取消处理，遇到账号锁定提示停止重试，按实际回执显示注销与清理结果。",
       "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.5/haida-schedule-v2.0.5-ios-unsigned.ipa",
-      "size": 12725097,
+      "size": 12729709,
       "minOSVersion": "16.4",
       "versions": [
         {
@@ -34,7 +34,7 @@
           "date": "2026-12-28",
           "localizedDescription": "海大课表 v2.0.5（构建号 18）\n\n- 本地课表读取失败时暂停保存，可重新读取，防止空记录覆盖原数据。\n- 备份恢复前校验课程、考试、成绩和归档，写入成功后才提示完成。换机恢复后需重新设置闹钟和作业提醒。\n- 考试查询失败时保留该学期的原有考试，异常课表响应不再覆盖本地课程。\n- 改进同步超时和取消处理，遇到账号锁定提示停止重试，按实际回执显示注销与清理结果。",
           "downloadURL": "https://github.com/aoligei233666/GDOU-haida-schedule/releases/download/v2.0.5/haida-schedule-v2.0.5-ios-unsigned.ipa",
-          "size": 12725097,
+          "size": 12729709,
           "minOSVersion": "16.4"
         },
         {

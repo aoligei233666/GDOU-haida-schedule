@@ -11,7 +11,7 @@
 
 核心设计理念是 **「凭据用完即删 · 双端内存零留存」**：账号密码仅在点击同步的瞬间使用密码学安全随机数（CSPRNG）在本地加密后直连官方教务，双端原生网络栈均采用纯内存无盘 Cookie 隔离，同步完成后真实校验服务端 `/logout` 状态并清空内存引用与 WebView 存储，绝不在本地或任何第三方服务器保存账号、密码与登录态。
 
-> 下载安装：前往右侧 [Releases](https://github.com/aoligei233666/GDOU-haida-schedule/releases) 下载最新 Android APK（或通过 GitHub Actions 获取 iOS 未签名 IPA）。
+> 在 [最新正式版](https://github.com/aoligei233666/GDOU-haida-schedule/releases/latest) 下载已签名的 Android APK 或 iOS 侧载 IPA。IPA 需要重新签名后安装。
 
 ---
 
@@ -123,10 +123,11 @@ npm start              # 启动 Expo 开发服务
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build-android-apk.ps1 -CleanPrebuild
 ```
-产物输出至 `dist/haida-schedule-v2.0.1-android.apk`（若未配置私有密钥，将安全产出未签名包 `*-unsigned.apk`，绝不使用公开 `debug.keystore` 签名正式版）。
+产物输出至 `dist/haida-schedule-v2.0.5-android.apk`（若未配置私有密钥，将安全产出未签名包 `*-unsigned.apk`，绝不使用公开 `debug.keystore` 签名正式版）。
 
 ### 3. 构建 iOS IPA 与自动发布 Release
-- **GitHub Actions 云端自动构建（推荐，无需本机 Mac）**：推送代码或发布标签（如 `git tag v2.0.1 && git push origin v2.0.1`）后，`.github/workflows/build-mobile.yml` 先执行 `quality-gate`（`lint` + `typecheck` + `verify`），再并行构建 Android APK（含原生 JUnit 单元测试）与 `macos-26` iOS 未签名 `haida-schedule-v2.0.1-ios-unsigned.ipa`（含 `GdouNativeCore`、`GdouEphemeralURLProtocol`、`GdouScheduleWidgetExtension` 与 `AppIntents`），生成并签名 `ota-manifest.json`，并在 Tag 触发时自动发布 GitHub Release 与同步 `altstore-source.json` 精确字节数。
+- **GitHub Actions 云端构建**。推送到主分支或手动运行 `.github/workflows/build-mobile.yml` 时，先执行回归测试、Lint、类型检查与离线验证，再并行构建 Android APK 和 iOS 侧载 IPA。版本号读取自 `app.json`。
+- **正式发布**。v2.0.4 和 v2.0.5 由维护者使用原证书在本地签署 APK，更新并签署 OTA 清单，核对 IPA 大小后同步 `altstore-source.json`。这两个标签已排除自动发布，防止覆盖已签名的安装包。
 - **macOS 本机 Xcode 构建**：
   ```bash
   npx expo prebuild --platform ios --clean
