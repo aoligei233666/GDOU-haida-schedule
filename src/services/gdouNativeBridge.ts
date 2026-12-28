@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from './auth/httpClient';
 import { Platform } from 'react-native';
 import { invokeGdouNativeCore, isGdouNativeCoreAvailable } from '../../modules/gdou-native-core';
 
@@ -65,18 +66,19 @@ export async function invokeNativeBridge(options: {
     return { ok: false, error: '当前底座不支持该原生能力，请安装最新版安装包' };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const method = options.legacyMethod ?? 'POST';
-    const resp = await fetch(options.legacyUrl, {
-      method,
-      credentials: 'omit',
-      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
-      body: method === 'POST' ? JSON.stringify(options.payload ?? {}) : undefined,
-      signal: controller.signal,
-    });
-    const text = await resp.text();
+    const text = await fetchWithTimeout(
+      options.legacyUrl,
+      {
+        method,
+        credentials: 'omit',
+        headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+        body: method === 'POST' ? JSON.stringify(options.payload ?? {}) : undefined,
+      },
+      { timeoutMs },
+      (response) => response.text()
+    );
     const parsed = JSON.parse(text) as NativeBridgeResponse;
     return { ...parsed, ok: Boolean(parsed?.ok) };
   } catch (err) {
@@ -84,7 +86,5 @@ export async function invokeNativeBridge(options: {
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     };
-  } finally {
-    clearTimeout(timer);
   }
 }

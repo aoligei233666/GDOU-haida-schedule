@@ -1,3 +1,4 @@
+import { createAbortError, fetchWithTimeout } from './auth/httpClient';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
@@ -307,25 +308,15 @@ export async function fetchOptionalOtaManifest(
       abortErr.name = 'AbortError';
       throw abortErr;
     }
-    const controller = new AbortController();
-    let timedOut = false;
     let isDirectSignatureFailure = false;
-    const onExternalAbort = () => controller.abort();
-    signal?.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, MANIFEST_FETCH_TIMEOUT_MS);
-
     try {
-      const resp = await fetch(candidate.url, {
-        method: 'GET',
-        credentials: 'omit',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      if (!resp.ok) continue;
-      const parsed = (await resp.json()) as RemoteOtaManifest;
+      const parsed: RemoteOtaManifest | null = await fetchWithTimeout(
+        candidate.url,
+        { method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' } },
+        { signal, timeoutMs: MANIFEST_FETCH_TIMEOUT_MS },
+        async (response) => response.ok ? response.json() : null
+      );
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
       const sigCheck = verifyOtaManifestSignature(parsed);
       // Hard reject tampered signatures on official direct GitHub immediately;
       // on mirrors, record the error and continue failover to remaining mirrors
@@ -350,12 +341,6 @@ export async function fetchOptionalOtaManifest(
       if (isDirectSignatureFailure || signal?.aborted) {
         throw err;
       }
-      if (timedOut) {
-        continue;
-      }
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onExternalAbort);
     }
   }
   if (lastMirrorSigError) {
@@ -401,6 +386,7 @@ async function downloadFileWithOptionalMirrors(options: {
         },
       });
       const downloaded = await task.downloadAsync();
+      if (signal?.aborted) throw createAbortError('下载已取消');
       if (downloaded && downloaded.exists && downloaded.size > 0) {
         return downloaded;
       }
@@ -501,10 +487,11 @@ export async function downloadAndApplyGithubOtaUpdate(options: {
     signal,
   });
 
-  if (downloaded.size < 32 * 1024) {
+  const bundleSize = downloaded.size;
+  if (bundleSize < 32 * 1024) {
     downloaded.delete();
     throw new Error(
-      `下载到的更新包体积异常（${downloaded.size} B），该版本可能尚未上传 OTA 包，请改用「安装新底座版本」`
+      `下载到的更新包体积异常（${bundleSize} B），该版本可能尚未上传 OTA 包，请改用「安装新底座版本」`
     );
   }
 
@@ -527,6 +514,7 @@ export async function downloadAndApplyGithubOtaUpdate(options: {
     existingState?.baseNativeBuild ||
     fallbackNativeBuild;
 
+  if (signal?.aborted) throw createAbortError('更新已取消');
   const finalFileName = getTargetBundleFileName(Platform.OS);
   const activeBundleFile = new File(otaDir, finalFileName);
   downloaded.moveSync(activeBundleFile, { overwrite: true });
@@ -649,6 +637,7 @@ export async function downloadAndOpenReleaseInstaller(options: {
     }
   }
 
+  if (signal?.aborted) throw createAbortError('下载已取消');
   onProgress?.({
     bytesWritten: downloaded.size,
     totalBytes: downloaded.size,

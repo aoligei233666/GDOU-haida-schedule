@@ -1,5 +1,6 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { utf8ByteLength } from './storageHelpers';
 import { PersistedAppData } from '../types/models';
 import {
   BACKUP_FORMAT_TAG,
@@ -16,28 +17,6 @@ function formatLocalDateStamp(now: Date = new Date()): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}${m}${d}`;
-}
-
-function utf8ByteLength(text: string): number {
-  if (typeof TextEncoder !== 'undefined') {
-    return new TextEncoder().encode(text).length;
-  }
-  const globalBuf = (
-    globalThis as { Buffer?: { byteLength: (s: string, enc?: string) => number } }
-  ).Buffer;
-  if (globalBuf && typeof globalBuf.byteLength === 'function') {
-    return globalBuf.byteLength(text, 'utf8');
-  }
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const cp = text.codePointAt(i) ?? 0;
-    if (cp > 0xffff) i++;
-    if (cp <= 0x7f) bytes += 1;
-    else if (cp <= 0x7ff) bytes += 2;
-    else if (cp <= 0xffff) bytes += 3;
-    else bytes += 4;
-  }
-  return bytes;
 }
 
 export async function exportFullLocalBackupFile(

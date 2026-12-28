@@ -1,5 +1,6 @@
 import {
   createDefaultSettings,
+  isValidHHMM,
   deriveCurrentTermParams,
 } from '../constants/gdouTimetable';
 import {
@@ -53,10 +54,13 @@ export function normalizeCustomPeriods(raw: unknown, fallback: PeriodTime[]): Pe
       (p as PeriodTime).section <= 16 &&
       typeof (p as PeriodTime).start === 'string' &&
       typeof (p as PeriodTime).end === 'string' &&
-      (p as PeriodTime).start.trim().length > 0 &&
-      (p as PeriodTime).end.trim().length > 0
+      isValidHHMM(p.start) && isValidHHMM(p.end) && p.start.trim() < p.end.trim()
   );
-  return valid.length > 0 ? valid : fallback.map((p) => ({ ...p }));
+  if (!valid.length || valid.length !== raw.length || new Set(valid.map((p) => p.section)).size !== valid.length) {
+    return fallback.map((p) => ({ ...p }));
+  }
+  return valid.map(({ section, start, end }) => ({ section, start: start.trim(), end: end.trim() }))
+    .sort((a, b) => a.section - b.section);
 }
 
 export function normalizeTermArchives(raw: unknown): Record<string, TermArchiveSnapshot> {
@@ -112,8 +116,8 @@ export function buildTermArchiveKey(academicYear: string, semesterCode: string):
 
 export function snapshotActiveTermToArchive(data: PersistedAppData): Record<string, TermArchiveSnapshot> {
   const nextArchives: Record<string, TermArchiveSnapshot> = { ...(data.termArchives ?? {}) };
-  if (data.courses.length > 0 || data.exams.length > 0) {
-    const key = buildTermArchiveKey(data.academicYear, data.semesterCode);
+  const key = buildTermArchiveKey(data.academicYear, data.semesterCode);
+  if (data.courses.length > 0 || data.exams.length > 0 || nextArchives[key]) {
     nextArchives[key] = {
       termKey: key,
       termLabel: data.termLabel,
@@ -218,6 +222,7 @@ export function mergeCourseCustomizations(
 
 export function switchToArchivedTerm(data: PersistedAppData, targetTermKey: string): PersistedAppData {
   const archives = snapshotActiveTermToArchive(data);
+  if (!Object.prototype.hasOwnProperty.call(archives, targetTermKey)) return data;
   const target = archives[targetTermKey];
   if (!target) return data;
   return {
@@ -228,6 +233,7 @@ export function switchToArchivedTerm(data: PersistedAppData, targetTermKey: stri
     academicYear: target.academicYear,
     semesterCode: target.semesterCode,
     termArchives: archives,
+    lastScheduleDiff: null,
     settings: {
       ...data.settings,
       termStartDate: target.termStartDate || data.settings.termStartDate,

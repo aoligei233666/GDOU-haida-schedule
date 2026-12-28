@@ -1,3 +1,7 @@
+import { fetchJwExamJson, fetchJwGradesJson } from '../src/services/auth/jwDataClient';
+import { buildZeroRetentionBackupEnvelope, parseAndValidateBackupJson } from '../src/services/backupCodec';
+import { normalizePersistedData } from '../src/services/persistedData';
+import { createInitialAppData, normalizeCustomPeriods, snapshotActiveTermToArchive } from '../src/services/storageHelpers';
 import CryptoJS from 'crypto-js';
 import appJson from '../app.json';
 import pkgLockJson from '../package-lock.json';
@@ -214,6 +218,10 @@ async function run() {
     sanitizeEndpointUrl('https://authserver.gdou.edu.cn/authserver/logout?ticket=ST-abc#top'),
     'https://authserver.gdou.edu.cn/authserver/logout'
   );
+  assert.deepEqual(findForbiddenCredentialKeys(sanitized), [], 'Redacted values should pass the audit');
+  const nestedSecret = JSON.stringify({ password: 'part"two', authcode: 'hidden' });
+  assert.equal(sanitizeForZeroRetention(nestedSecret).includes('two'), false);
+  assert.equal(sanitizeForZeroRetention(nestedSecret).includes('hidden'), false);
   assert.equal(sanitized.courses[0].name, '海洋科学');
   assert.equal((sanitized.courses[0].nested as { ok: number }).ok, 1);
   assert.equal((sanitized.meta as { keep: boolean }).keep, true);
@@ -223,6 +231,44 @@ async function run() {
   assert.equal(isNativeMobileRuntime(), false, 'Node verification runs outside React Native runtime');
   const originalFetch = globalThis.fetch;
   try {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return makeMockResponse(403, '账号已被冻结');
+    };
+    const preCancelled = new AbortController();
+    preCancelled.abort();
+    const abortedName = await fetchWithTimeout('https://example.invalid/', { signal: preCancelled.signal })
+      .then(() => '', (err: Error) => err.name);
+    assert.equal(abortedName, 'AbortError');
+    const updateCancelled = await checkForAppUpdate('1.0.0', 'ios', { signal: preCancelled.signal })
+      .then(() => '', (err: Error) => err.name);
+    assert.equal(updateCancelled, 'AbortError');
+    assert.equal(calls, 0, 'Cancelled requests must never start or use mirrors');
+    const lockedExam = await fetchJwExamJson('https://example.invalid', '', '2026', '3')
+      .then(() => '', (err: Error) => err.message);
+    assert.ok(isAccountLockedMessage(lockedExam));
+    assert.equal(calls, 1, 'Locked exam endpoint must not retry');
+    const lockedGrades = await fetchJwGradesJson('https://example.invalid', '')
+      .then(() => '', (err: Error) => err.message);
+    assert.ok(isAccountLockedMessage(lockedGrades));
+    assert.equal(calls, 2, 'Locked grade endpoint must not retry');
+    globalThis.fetch = async () => makeMockResponse(403, '');
+    const failedExam = await fetchJwExamJson('https://example.invalid', '', '2026', '3');
+    assert.ok(failedExam.queryWarning, 'Failed exam query must not erase cached exams');
+    globalThis.fetch = async () => makeMockResponse(200, '[null,{"kcmc":"海洋学"}]');
+    const rawExam = await fetchJwExamJson('https://example.invalid', '', '2026', '3');
+    assert.equal(parseZfExamResponse(rawExam.data).length, 1);
+    globalThis.fetch = async () => makeMockResponse(200, 'ok');
+    const hangingBody = await fetchWithTimeout('https://example.invalid/', {}, { timeoutMs: 30 },
+      () => new Promise<never>(() => {})).then(() => '', (err: Error) => err.message);
+    assert.ok(hangingBody.includes('请求超时'), 'Unresponsive body readers must time out');
+    const inFlight = new AbortController();
+    globalThis.fetch = () => new Promise<Response>(() => {});
+    const pending = fetchWithTimeout('https://example.invalid/', {}, { signal: inFlight.signal, timeoutMs: 100 });
+    inFlight.abort();
+    assert.equal(await pending.then(() => '', (err: Error) => err.name), 'AbortError');
+
     // 3a. Timeout enforcement + verify X-Gdou-* headers are stripped outside RN native runtime
     const observedHeaders: Record<string, string>[] = [];
     globalThis.fetch = ((_url: unknown, init?: RequestInit) => {
@@ -1871,11 +1917,51 @@ async function run() {
   console.log('   OK: All feature engines, 1-step GDOU login, dual-channel iOS/Android widgets, clean updater & CI workflow verified.');
   runV2FeatureTests(pluginSrc);
 
+  console.log('8e) Testing malformed responses, local data recovery and portable backups...');
+  assert.deepEqual(parseWeekExpression('28-999999999999999999周(双)'), [28, 30]);
+  assert.deepEqual(parseWeekExpression('9007199254740992-9007199254740994周'), []);
+  assert.throws(() => parseZfScheduleResponse({ error: 'offline' }), /有效课表/);
+  assert.throws(() => parseZfScheduleResponse({ kbList: [null, {}] }), /无法识别/);
+  assert.equal(parseZfScheduleResponse({ kbList: [] }).courses.length, 0);
+  assert.equal(parseZfGradesResponse({ items: [null, { kcmc: '海洋学' }] }).length, 1);
+  const state = { ...createInitialAppData(), ...buildSampleGdouData() };
+  state.courses[0].todos = [{
+    id: 't1', title: 'report', dueDate: '2026-12-01', createdAtIso: '2026-11-01T00:00:00Z',
+    notificationId: 'device-only', completed: false,
+  }];
+  state.termArchives = snapshotActiveTermToArchive(state);
+  const normalized = normalizePersistedData(JSON.parse(JSON.stringify(state)));
+  assert.equal(normalized.courses[0].todos?.[0].notificationId, 'device-only');
+  const exported = buildZeroRetentionBackupEnvelope(state);
+  assert.equal(JSON.stringify(exported).includes('device-only'), false);
+  assert.equal(state.courses[0].todos[0].notificationId, 'device-only', 'Export must not mutate live state');
+  const imported = parseAndValidateBackupJson(JSON.stringify(state));
+  assert.equal(JSON.stringify(imported.data).includes('device-only'), false);
+  assert.equal(imported.summary.gradesCount, state.grades.length);
+  const emptied = snapshotActiveTermToArchive({ ...state, courses: [], exams: [] });
+  assert.equal(Object.values(emptied)[0].courses.length, 0, 'Deleted classes must not reappear');
+  for (const invalid of [
+    { courses: [null] },
+    { courses: [{ ...state.courses[0], weeks: '1-8' }] },
+    { courses: [], exams: [null] },
+    { courses: [], settings: { totalWeeks: 999999999 } },
+    { courses: [], settings: { calendarOverrides: [null] } },
+    { courses: [], termArchives: { a: { courses: [null] } } },
+    { courses: [], coupleSchedule: { courses: [null] } },
+    { courses: [], lastSyncReceipt: { steps: {} } },
+  ]) {
+    assert.throws(() => normalizePersistedData(invalid), /数据格式异常/);
+    assert.throws(() => parseAndValidateBackupJson(JSON.stringify(invalid)), /数据格式异常/);
+  }
+  assert.throws(() => parseAndValidateBackupJson(JSON.stringify({ ...exported, data: [] })), /数据格式异常/);
+  assert.deepEqual(normalizeCustomPeriods([{ section: 1, start: '25:00', end: '26:00' }], []), []);
+  console.log('   OK: Input bounds, damaged data and device-only notification IDs verified.');
+
   if (runLive) {
     console.log('9) [--live] Testing LIVE GDOU entry handshake (read-only, zero credentials)...');
     const liveSession = await prepareGdouAuthSession();
     console.log('   LIVE route:', liveSession.isWebVpn ? 'wfw-webvpn' : 'campus-direct');
-    console.log('   LIVE salt len:', liveSession.pwdEncryptSalt.length, 'execution:', liveSession.execution);
+    console.log('   LIVE salt len:', liveSession.pwdEncryptSalt.length, 'execution present:', Boolean(liveSession.execution));
     assert.ok(liveSession.pwdEncryptSalt.length >= 16, 'Expected 16-byte pwdEncryptSalt');
     assert.ok(liveSession.execution.length > 0, 'Expected execution token');
   } else {

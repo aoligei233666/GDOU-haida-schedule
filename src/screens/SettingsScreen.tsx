@@ -78,8 +78,8 @@ interface Props {
   settings: AppSettings;
   lastSyncReceipt: SyncReceipt | null;
   onUpdateSettings: (next: AppSettings) => void;
-  onClearAllData: () => void;
-  onRestoreBackupData: (restored: PersistedAppData) => void;
+  onClearAllData: () => Promise<void>;
+  onRestoreBackupData: (restored: PersistedAppData) => Promise<void>;
   onOpenSync: () => void;
   onSyncWidgetsNow?: () => void;
   onPresentUpdateModal?: (result: UpdateCheckResult) => void;
@@ -100,6 +100,8 @@ export const SettingsScreen: React.FC<Props> = ({
   const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
   const [refreshingCalendar, setRefreshingCalendar] = useState(false);
   const [termDateInput, setTermDateInput] = useState(settings.termStartDate);
+  const auditSequence = useRef(0);
+  const [auditFailed, setAuditFailed] = useState(false);
   const [auditInfo, setAuditInfo] = useState<{
     hasStoredData: boolean;
     byteSize: number;
@@ -133,13 +135,25 @@ export const SettingsScreen: React.FC<Props> = ({
   }, [activePeriods, editingPeriods]);
 
   useEffect(() => {
-    void runPrivacyAudit();
+    // The parent queues persistence in its own effect after this child commits.
+    const timer = setTimeout(() => void runPrivacyAudit(), 0);
     setActiveOta(readActiveOtaState());
+    return () => {
+      clearTimeout(timer);
+      auditSequence.current++;
+    };
   }, [lastSyncReceipt]);
 
   const runPrivacyAudit = async () => {
-    const res = await auditLocalStorageZeroCredentials();
-    setAuditInfo(res);
+    const sequence = ++auditSequence.current;
+    setAuditFailed(false);
+    setAuditInfo(null);
+    try {
+      const res = await auditLocalStorageZeroCredentials();
+      if (sequence === auditSequence.current) setAuditInfo(res);
+    } catch {
+      if (sequence === auditSequence.current) setAuditFailed(true);
+    }
   };
 
   const handleSelectCampus = (key: Exclude<CampusPresetKey, 'custom'>) => {
@@ -390,15 +404,15 @@ export const SettingsScreen: React.FC<Props> = ({
   const handleConfirmClear = () => {
     Alert.alert(
       '清空全部本地缓存',
-      '将删除本地保存的课表、情侣课表、考试和闹钟列表。确定继续？',
+      '将删除本机全部课表、情侣课表、考试、成绩、作业、提醒和设置。Android 系统时钟中的闹钟需手动检查。确定继续？',
       [
         { text: '取消', style: 'cancel' },
         {
           text: '确认清空',
           style: 'destructive',
-          onPress: () => {
-            onClearAllData();
-            setTimeout(() => void runPrivacyAudit(), 200);
+          onPress: async () => {
+            await onClearAllData();
+            await runPrivacyAudit();
           },
         },
       ]
@@ -894,13 +908,13 @@ export const SettingsScreen: React.FC<Props> = ({
           <View style={styles.auditMetrics}>
             <View style={styles.metricBox}>
               <Text style={styles.metricValue}>
-                {auditInfo ? auditInfo.credentialKeysFound.length : 0}
+                {auditInfo ? auditInfo.credentialKeysFound.length : '—'}
               </Text>
               <Text style={styles.metricLabel}>本地凭据键数</Text>
             </View>
             <View style={styles.metricBox}>
               <Text style={styles.metricValue}>
-                {auditInfo ? `${(auditInfo.byteSize / 1024).toFixed(1)} KB` : '0 KB'}
+                {auditInfo ? `${(auditInfo.byteSize / 1024).toFixed(1)} KB` : '—'}
               </Text>
               <Text style={styles.metricLabel}>课表缓存大小</Text>
             </View>
@@ -910,13 +924,13 @@ export const SettingsScreen: React.FC<Props> = ({
                   styles.metricValue,
                   {
                     color:
-                      !auditInfo || auditInfo.credentialKeysFound.length === 0
-                        ? colors.emerald
-                        : colors.danger,
+                      !auditInfo && !auditFailed
+                        ? colors.textSecondary
+                        : auditInfo?.credentialKeysFound.length === 0 ? colors.emerald : colors.danger,
                   },
                 ]}
               >
-                {!auditInfo || auditInfo.credentialKeysFound.length === 0 ? 'PASS' : 'FAIL'}
+                {auditFailed ? '读取失败' : !auditInfo ? '检测中' : auditInfo.credentialKeysFound.length === 0 ? 'PASS' : 'FAIL'}
               </Text>
               <Text style={styles.metricLabel}>零留存检测</Text>
             </View>

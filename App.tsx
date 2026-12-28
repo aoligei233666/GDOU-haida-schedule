@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { Component, ErrorInfo, ReactNode, useEffect, useRef, useState } from 'react';
@@ -30,7 +29,6 @@ import { ScheduleScreen } from './src/screens/ScheduleScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import {
   cancelAllScheduledAlarms,
-  cancelScheduledAlarm,
   initializeAlarmEngine,
   mergeAlarmsIdempotently,
 } from './src/services/alarmService';
@@ -142,6 +140,8 @@ class RootErrorBoundary extends Component<
 
 function MainApp() {
   const [ready, setReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [activeTab, setActiveTab] = useState<TabKey>('schedule');
   const [visitedTabs, setVisitedTabs] = useState<Record<TabKey, boolean>>({
     schedule: true,
@@ -167,6 +167,7 @@ function MainApp() {
 
   useEffect(() => {
     let mounted = true;
+    const calendarController = new AbortController();
     (async () => {
       try {
         await initializeAlarmEngine();
@@ -180,24 +181,25 @@ function MainApp() {
       }
       try {
         const loaded = await loadPersistedData();
-        if (mounted) {
-          setAppData(loaded);
-        }
-      } catch (err) {
-        console.warn('Load persisted data warning:', err);
+        if (!mounted) return;
+        setAppData(loaded);
+        setReady(true);
+        void refreshRemoteCampusCalendar(calendarController.signal).catch(() => {});
+      } catch {
+        if (mounted) setLoadFailed(true);
       } finally {
-        if (mounted) {
-          setReady(true);
-          confirmActiveOtaBootIfNeeded();
-          void SplashScreen.hideAsync().catch(() => {});
-        }
+        if (mounted) void SplashScreen.hideAsync().catch(() => {});
       }
-      void refreshRemoteCampusCalendar().catch(() => {});
     })();
     return () => {
       mounted = false;
+      calendarController.abort();
     };
-  }, []);
+  }, [loadAttempt]);
+
+  useEffect(() => {
+    if (ready) confirmActiveOtaBootIfNeeded();
+  }, [ready]);
 
   // Side-effect safe persistence outside setState updater (StrictMode compliant)
   useEffect(() => {
@@ -230,21 +232,19 @@ function MainApp() {
   // iOS WidgetKit, and iOS Dynamic Island Live Activity whenever data changes or app returns to foreground.
   useEffect(() => {
     if (!ready) return;
-    void syncNativeWidgetsAndLiveStatus(
-      appData.courses,
-      appData.exams,
-      appData.settings,
-      appData.termLabel
-    );
+    const refresh = () => {
+      void syncNativeWidgetsAndLiveStatus(
+        appData.courses,
+        appData.exams,
+        appData.settings,
+        appData.termLabel
+      ).catch(() => {
+        console.warn('暂时无法更新桌面小组件');
+      });
+    };
+    refresh();
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        void syncNativeWidgetsAndLiveStatus(
-          appData.courses,
-          appData.exams,
-          appData.settings,
-          appData.termLabel
-        );
-      }
+      if (state === 'active') refresh();
     });
     return () => sub.remove();
   }, [ready, appData.courses, appData.exams, appData.settings, appData.termLabel]);
@@ -343,6 +343,26 @@ function MainApp() {
   };
 
   const handleSyncSuccess = (result: SyncResult) => {
+    const { receipt } = result;
+    const allVerified = Boolean(
+      receipt.credentialsPurged &&
+        receipt.sessionLoggedOut &&
+        receipt.storageCleaned &&
+        receipt.cookiesFlushed
+    );
+    const logoutText = receipt.sessionLoggedOut
+      ? '教务与统一认证会话已通过 HTTP 校验注销。'
+      : `远端注销仅确认 ${receipt.logoutDetails?.succeeded ?? 0}/${
+          receipt.logoutDetails?.attempted ?? 0
+        } 项（可能因网络超时），建议留意官网登录状态。`;
+    const purgeText =
+      receipt.credentialsPurged && receipt.storageCleaned && receipt.cookiesFlushed
+        ? '本地未保存任何账号密码，WebStorage 与临时 Cookie 均已校验清理。'
+        : `本地清理状态：凭据释放=${receipt.credentialsPurged ? '已校验' : '未确认'} · 存储清理=${
+            receipt.storageCleaned ? '已校验' : '未确认'
+          } · Cookie冲洗=${receipt.cookiesFlushed ? '已校验' : '未确认'}。`;
+    const receiptText = allVerified ? '会话注销和本地清理均已核验。' : logoutText + purgeText;
+
     // Auxiliary Job A: Empty classroom live query (never alters schedule/grades)
     if (syncTargetMode.target === 'empty_classroom') {
       if (result.emptyClassroomSnapshot) {
@@ -354,7 +374,7 @@ function MainApp() {
         }));
         Alert.alert(
           '空教室无痕查询完成',
-          `共查到 ${snap.rooms.length} 间可用空闲教室（第 ${snap.params.week} 周 · 周${snap.params.dayOfWeek} · 第 ${snap.params.sections.join(',')} 节）。\n请重新点开课表页顶部「空教室」查看并筛选（会话已核验注销）。`
+          `共查到 ${snap.rooms.length} 间可用空闲教室（第 ${snap.params.week} 周 · 周${snap.params.dayOfWeek} · 第 ${snap.params.sections.join(',')} 节）。\n请重新点开课表页顶部「空教室」查看并筛选。\n${receiptText}`
         );
       }
       return;
@@ -371,7 +391,7 @@ function MainApp() {
         }));
         Alert.alert(
           '全校课表检索完成',
-          `共命中 ${res.courses.length} 条开课记录。\n请重新点开课表页顶部「蹭课搜课」查看详情并一键加入旁听（会话已核验注销）。`
+          `共命中 ${res.courses.length} 条开课记录。\n请重新点开课表页顶部「蹭课搜课」查看详情并一键加入旁听。\n${receiptText}`
         );
       }
       return;
@@ -398,7 +418,7 @@ function MainApp() {
 
       Alert.alert(
         '💕 TA 的课表无痕拉取成功',
-        `已绑定「${nickname}」的 ${result.courses.length} 项课程排课（不影响你自己的课表与成绩）。\n对方教务会话已核验注销，本地未留存任何账号密码！`
+        `已绑定「${nickname}」的 ${result.courses.length} 项课程排课（不影响你自己的课表与成绩）。\n${receiptText}`
       );
       return;
     }
@@ -458,7 +478,7 @@ function MainApp() {
       }
 
       const combinedCourses = [...mergedOfficialCourses, ...manualCourses];
-      const combinedExams = [...result.exams, ...manualExams];
+      const combinedExams = result.examQueryFailed ? priorExamsForTerm : [...result.exams, ...manualExams];
       nextArchives[targetKey] = {
         termKey: targetKey,
         termLabel: result.termLabel,
@@ -488,24 +508,6 @@ function MainApp() {
       };
     });
 
-    const { receipt } = result;
-    const allVerified = Boolean(
-      receipt.credentialsPurged &&
-        receipt.sessionLoggedOut &&
-        receipt.storageCleaned &&
-        receipt.cookiesFlushed
-    );
-    const logoutText = receipt.sessionLoggedOut
-      ? '教务与统一认证会话已通过 HTTP 校验注销。'
-      : `远端注销仅确认 ${receipt.logoutDetails?.succeeded ?? 0}/${
-          receipt.logoutDetails?.attempted ?? 0
-        } 项（可能因网络超时），建议留意官网登录状态。`;
-    const purgeText =
-      receipt.credentialsPurged && receipt.storageCleaned && receipt.cookiesFlushed
-        ? '本地未保存任何账号密码，WebStorage 与临时 Cookie 均已校验清理。'
-        : `本地清理状态：凭据释放=${receipt.credentialsPurged ? '已校验' : '未确认'} · 存储清理=${
-            receipt.storageCleaned ? '已校验' : '未确认'
-          } · Cookie冲洗=${receipt.cookiesFlushed ? '已校验' : '未确认'}。`;
     const diffLine =
       diffReport && diffReport.entries.length > 0
         ? `\n• 课表变动 Diff：检测到 ${diffReport.entries.length} 处变动（已在课表顶部高亮提示）`
@@ -521,7 +523,7 @@ function MainApp() {
 
     Alert.alert(
       allVerified ? '同步完成 · 已核验注销' : '同步完成 · 请留意回执',
-      `成功拉取：\n• 课程安排：${result.courses.length} 项\n• 考试日程：${result.exams.length} 场\n• 成绩与学分：${result.grades.length} 门${auditLine}${diffLine}\n（${result.termLabel}）\n\n${logoutText}\n${purgeText}${warningBlock}`
+      `成功拉取：\n• 课程安排：${result.courses.length} 项\n• 考试日程：${result.examQueryFailed ? '未更新，保留原记录' : result.exams.length + ' 场'}\n• 成绩与学分：${result.grades.length} 门${auditLine}${diffLine}\n（${result.termLabel}）\n\n${logoutText}\n${purgeText}${warningBlock}`
     );
   };
 
@@ -575,8 +577,13 @@ function MainApp() {
     mutateAppData((prev) => switchToArchivedTerm(prev, termKey));
   };
 
-  const handleRestoreBackupData = (restored: PersistedAppData) => {
-    mutateAppData(() => restored);
+  const handleRestoreBackupData = async (restored: PersistedAppData) => {
+    await savePersistedData(restored);
+    savedVersionRef.current = dirtyVersionRef.current;
+    setAppData(restored);
+    await cancelAllScheduledAlarms().catch(() => {
+      Alert.alert('请检查提醒', '数据已恢复，旧提醒可能仍然存在，请检查系统通知和闹钟。');
+    });
   };
 
   const handleDeleteManualCourse = (courseId: string) => {
@@ -587,23 +594,11 @@ function MainApp() {
   };
 
   const handleAddAlarms = (newAlarms: AlarmRule[]) => {
-    const incomingNotifIds = new Set(
-      newAlarms.map((a) => a.notificationId).filter((id): id is string => Boolean(id))
-    );
-    let supersededToCancel: AlarmRule[] = [];
-    mutateAppData((prev) => {
-      const { merged, replaced } = mergeAlarmsIdempotently(prev.alarms, newAlarms);
-      supersededToCancel = replaced.filter(
-        (old) => old.notificationId && !incomingNotifIds.has(old.notificationId)
-      );
-      return {
-        ...prev,
-        alarms: merged,
-      };
-    });
-    for (const old of supersededToCancel) {
-      void cancelScheduledAlarm(old);
-    }
+    // The alarm service cancels superseded OS notifications after scheduling succeeds.
+    mutateAppData((prev) => ({
+      ...prev,
+      alarms: mergeAlarmsIdempotently(prev.alarms, newAlarms).merged,
+    }));
   };
 
   const handleReplaceAlarms = (alarms: AlarmRule[]) => {
@@ -660,7 +655,11 @@ function MainApp() {
       appData.exams,
       appData.settings,
       appData.termLabel
-    );
+    ).catch(() => null);
+    if (!res) {
+      Alert.alert('刷新失败', '无法生成或发送课表，请稍后重试。');
+      return;
+    }
     const iosChannelNote =
       Platform.OS === 'ios' && res.widgetSynced
         ? res.appGroupAccessible
@@ -704,25 +703,55 @@ function MainApp() {
 
   const handleClearAll = async () => {
     try {
-      await cancelAllScheduledAlarms(appData.alarms);
-      // Full clear-all also cancels Course Todo DDL notifications cleanly
-      await Notifications.cancelAllScheduledNotificationsAsync();
-    } catch (err) {
-      console.warn('Cancel alarms during clear warning:', err);
-    }
-    try {
       await clearAllLocalData();
-      const fresh = createInitialAppData();
-      savedVersionRef.current = dirtyVersionRef.current;
-      setAppData(fresh);
+    } catch {
+      Alert.alert('清空失败', '无法清除本地存储，请检查设备存储后重试。');
+      return;
+    }
+    savedVersionRef.current = dirtyVersionRef.current;
+    setAppData(createInitialAppData());
+    setLoadFailed(false);
+    setReady(true);
+    try {
+      // With no list this also removes course assignment notifications.
+      await cancelAllScheduledAlarms();
       Alert.alert('已清空', '本地课表、情侣课表、考试、成绩和闹钟数据已全部清除。');
-    } catch (err) {
-      Alert.alert(
-        '清空失败',
-        `无法清除本地存储：${err instanceof Error ? err.message : String(err)}`
-      );
+    } catch {
+      Alert.alert('本地数据已清空', '旧提醒可能仍然存在，请检查系统通知和闹钟。');
     }
   };
+
+  if (loadFailed) {
+    const retry = () => {
+      setLoadFailed(false);
+      setLoadAttempt((attempt) => attempt + 1);
+    };
+    return (
+      <SafeAreaView style={styles.errorBoundary}>
+        <Text style={styles.errorBoundaryTitle}>暂时无法读取本地数据</Text>
+        <Text style={styles.errorBoundaryDesc}>
+          已暂停保存，原记录仍保留。请先检查设备存储空间并重试。若数据已损坏，可在确认有备份后清空再导入。
+        </Text>
+        <TouchableOpacity style={styles.errorBoundaryBtn} onPress={retry}>
+          <Text style={styles.errorBoundaryBtnText}>重新读取</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => Alert.alert(
+          '清空无法读取的本地数据？',
+          '将删除本机全部课表、成绩、考试、作业和设置，操作无法撤销。',
+          [
+            { text: '取消', style: 'cancel' },
+            {
+              text: '确认清空',
+              style: 'destructive',
+              onPress: handleClearAll,
+            },
+          ]
+        )}>
+          <Text style={styles.errorBoundaryFooter}>清空本地数据</Text>
+        </TouchableOpacity>
+      </SafeAreaView>
+    );
+  }
 
   if (!ready) {
     return (
@@ -804,8 +833,8 @@ const ThemedMainShell: React.FC<{
   onRequestCampusCourseSearch: (query: CampusCourseSearchQuery) => void;
   onAddManualExam: (exam: ExamItem) => void;
   onDeleteExam: (examId: string) => void;
-  onClearAll: () => void;
-  onRestoreBackupData: (restored: PersistedAppData) => void;
+  onClearAll: () => Promise<void>;
+  onRestoreBackupData: (restored: PersistedAppData) => Promise<void>;
   onSyncWidgetsNow: () => void;
   onPresentUpdateModal: (res: UpdateCheckResult) => void;
   onCloseSyncModal: () => void;

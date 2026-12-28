@@ -51,6 +51,8 @@ import {
 } from '../scheduleParser';
 import { sanitizeEndpointUrl } from '../zeroRetentionSanitizer';
 import {
+  createAbortError,
+  createBoundedSyncController,
   encodeFormBody,
   fetchWithTimeout,
   isAccountLockedMessage,
@@ -63,6 +65,25 @@ import {
   PreparedAuthSession,
   SyncTermOverride,
 } from './types';
+
+class AccountLockedError extends Error {}
+
+function rethrowSyncInterruption(error: unknown, signal?: AbortSignal): void {
+  if (signal?.aborted || error instanceof AccountLockedError ||
+      (error instanceof Error && error.name === 'AbortError')) throw error;
+}
+
+function fetchJwText(url: string, init: RequestInit, options: AuthRequestOptions) {
+  return fetchWithTimeout(url, init, options, async (response) => {
+    const text = await response.text();
+    // Course titles and page scripts can also contain the word “锁定”.
+    if (isAccountLockedMessage(text) && !/"(?:kbList|items|rows)"\s*:\s*\[\s*\{/.test(text) &&
+        isAccountLockedMessage(text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ''))) {
+      throw new AccountLockedError('教务系统提示账号已锁定或冻结，已停止同步，请通过学校官方渠道核实。');
+    }
+    return { ok: response.ok, status: response.status, text };
+  });
+}
 
 export async function detectJwPrefixAndTerm(
   jwBaseUrl: string,
@@ -78,7 +99,7 @@ export async function detectJwPrefixAndTerm(
   for (const prefix of GDOU_JW_PREFIXES) {
     try {
       const url = `${jwBaseUrl}${prefix}${GDOU_JW_PATHS.scheduleIndex}`;
-      const resp = await fetchWithTimeout(
+      const resp = await fetchJwText(
         url,
         {
           method: 'GET',
@@ -88,7 +109,7 @@ export async function detectJwPrefixAndTerm(
         options
       );
       if (!resp.ok) continue;
-      const html = await resp.text();
+      const html = resp.text;
       if (html.includes('pwdEncryptSalt') || html.includes('统一身份认证平台')) {
         continue;
       }
@@ -103,7 +124,7 @@ export async function detectJwPrefixAndTerm(
         break;
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
+      rethrowSyncInterruption(err, options.signal);
     }
   }
 
@@ -128,7 +149,7 @@ export async function fetchJwScheduleJson(
 ): Promise<unknown> {
   const ua = options.userAgent ?? DEFAULT_DESKTOP_UA;
   const url = `${jwBaseUrl}${prefix}${GDOU_JW_PATHS.scheduleQuery}`;
-  const resp = await fetchWithTimeout(
+  const resp = await fetchJwText(
     url,
     {
       method: 'POST',
@@ -143,7 +164,7 @@ export async function fetchJwScheduleJson(
     },
     options
   );
-  const text = await resp.text();
+  const text = resp.text;
   const trimmed = text.trim();
   if (
     !resp.ok ||
@@ -171,6 +192,7 @@ export async function fetchJwExamJson(
   const paramVariants = buildExamParamVariants(xnm, xqm);
   let lastError: string | undefined;
   let attempts = 0;
+  let receivedEmptyList = false;
 
   outer: for (const endpoint of endpoints) {
     for (const bodyParams of paramVariants) {
@@ -180,7 +202,7 @@ export async function fetchJwExamJson(
       }
       attempts++;
       try {
-        const resp = await fetchWithTimeout(
+        const resp = await fetchJwText(
           endpoint,
           {
             method: 'POST',
@@ -207,29 +229,27 @@ export async function fetchJwExamJson(
           lastError = `HTTP ${resp.status}`;
           continue;
         }
-        const text = (await resp.text()).trim();
-        if (isAccountLockedMessage(text)) {
-          lastError = '检测到账号保护限制，已停止考试查询重试';
-          break outer;
-        }
+        const text = resp.text.trim();
         if (!text.startsWith('{') && !text.startsWith('[')) continue;
-        const parsed = JSON.parse(text) as { items?: unknown[]; rows?: unknown[] };
-        const count = Array.isArray(parsed.items)
-          ? parsed.items.length
-          : Array.isArray(parsed.rows)
-            ? parsed.rows.length
-            : 0;
-        if (count > 0) return { data: parsed };
-        lastError = undefined;
+        const parsed = JSON.parse(text);
+        const rows = Array.isArray(parsed) ? parsed : parsed?.items ?? parsed?.rows;
+        if (!Array.isArray(rows)) continue;
+        if (rows.length > 0) {
+          if (parseZfExamResponse(rows).length > 0) return { data: rows };
+          lastError = '未识别考试记录';
+          continue;
+        }
+        receivedEmptyList = true;
       } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') throw err;
+        rethrowSyncInterruption(err, options.signal);
         lastError = err instanceof Error ? err.message : String(err);
       }
     }
   }
   return {
     data: { items: [] },
-    queryWarning: lastError ? `考试安排接口部分变体失败 (${lastError})` : undefined,
+    queryWarning: receivedEmptyList ? undefined :
+      `考试安排未能核实（${lastError || '未收到有效列表'}），保留该学期已有考试。`,
   };
 }
 
@@ -250,7 +270,7 @@ export async function fetchJwPeriodTimesJson(
 
   for (const params of paramVariants) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await fetchJwText(
         endpoint,
         {
           method: 'POST',
@@ -266,14 +286,14 @@ export async function fetchJwPeriodTimesJson(
         { ...options, timeoutMs: Math.min(options.timeoutMs ?? 12_000, 12_000) }
       );
       if (!resp.ok) continue;
-      const text = (await resp.text()).trim();
+      const text = resp.text.trim();
       if (!text.startsWith('{') && !text.startsWith('[')) continue;
       const parsed = parseZfPeriodTimesResponse(JSON.parse(text));
       if (parsed.length >= 8) {
         return parsed;
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
+      rethrowSyncInterruption(err, options.signal);
     }
   }
   return [];
@@ -291,7 +311,7 @@ export async function fetchJwGradesJson(
 
   for (const endpoint of endpoints) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await fetchJwText(
         endpoint,
         {
           method: 'POST',
@@ -310,12 +330,12 @@ export async function fetchJwGradesJson(
         lastError = `HTTP ${resp.status}`;
         continue;
       }
-      const text = (await resp.text()).trim();
+      const text = resp.text.trim();
       if (text.startsWith('{')) {
         return { data: JSON.parse(text) };
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
+      rethrowSyncInterruption(err, options.signal);
       lastError = err instanceof Error ? err.message : String(err);
     }
   }
@@ -355,13 +375,13 @@ export async function fetchJwGradeSubScoresBatch(
   const BATCH_SIZE = 4;
 
   for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
-    if (options.signal?.aborted) break;
+    if (options.signal?.aborted) throw createAbortError('已取消本次同步操作');
     const chunk = candidates.slice(i, i + BATCH_SIZE);
     await Promise.all(
       chunk.map(async (grade) => {
         for (const detailPath of GDOU_JW_PATHS.gradeDetailQueries) {
           try {
-            const resp = await fetchWithTimeout(
+            const resp = await fetchJwText(
               `${jwBaseUrl}${prefix}${detailPath}`,
               {
                 method: 'POST',
@@ -382,7 +402,7 @@ export async function fetchJwGradeSubScoresBatch(
               { ...options, timeoutMs: 6_000 }
             );
             if (!resp.ok) continue;
-            const rawText = (await resp.text()).trim();
+            const rawText = resp.text.trim();
             if (!rawText || rawText.includes('pwdEncryptSalt')) continue;
             const parsed = parseZfGradeSubScoresResponse(rawText);
             if (parsed.length > 0) {
@@ -390,7 +410,7 @@ export async function fetchJwGradeSubScoresBatch(
               return;
             }
           } catch (err) {
-            if (err instanceof Error && err.name === 'AbortError') return;
+            rethrowSyncInterruption(err, options.signal);
           }
         }
       })
@@ -424,7 +444,7 @@ export async function fetchJwGraduationAudit(
   // 1) Try official 正方 学业情况 / 培养方案 tree JSON endpoints first
   for (const treePath of GDOU_JW_PATHS.curriculumTreeQueries) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await fetchJwText(
         `${jwBaseUrl}${prefix}${treePath}`,
         {
           method: 'POST',
@@ -447,20 +467,20 @@ export async function fetchJwGraduationAudit(
         { ...options, timeoutMs: 8_000 }
       );
       if (!resp.ok) continue;
-      const text = (await resp.text()).trim();
+      const text = resp.text.trim();
       if (!text || text.includes('pwdEncryptSalt')) continue;
       const parsed = parseZfGraduationAuditResponse(text, nowIso);
       if (parsed && (parsed.modules.length > 0 || parsed.totalRequiredCredits !== null)) {
         return parsed;
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
+      rethrowSyncInterruption(err, options.signal);
     }
   }
 
   // 2) Fallback: GET `/xsxy/xsxyqk_cxXsxyqkIndex.html` HTML summary page
   try {
-    const htmlResp = await fetchWithTimeout(
+    const htmlResp = await fetchJwText(
       `${jwBaseUrl}${prefix}${GDOU_JW_PATHS.curriculumIndex}`,
       {
         method: 'GET',
@@ -473,7 +493,7 @@ export async function fetchJwGraduationAudit(
       { ...options, timeoutMs: 8_000 }
     );
     if (htmlResp.ok) {
-      const html = await htmlResp.text();
+      const html = htmlResp.text;
       if (html && !html.includes('pwdEncryptSalt')) {
         const parsed = parseZfGraduationAuditResponse(html, nowIso);
         if (parsed && (parsed.modules.length > 0 || parsed.totalRequiredCredits !== null)) {
@@ -482,7 +502,7 @@ export async function fetchJwGraduationAudit(
       }
     }
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
+    rethrowSyncInterruption(err, options.signal);
   }
 
   // 3) Honest, explicitly labeled local fallback from synced grades (never pretends to be official plan)
@@ -501,7 +521,7 @@ export async function fetchJwEmptyClassrooms(
 
   // 1) Fetch filter dropdowns (campuses, buildings, room types) from `/cdjy/cdjy_cxKxcdlb.html`
   try {
-    const indexResp = await fetchWithTimeout(
+    const indexResp = await fetchJwText(
       `${jwBaseUrl}${prefix}${GDOU_JW_PATHS.emptyClassroomIndex}`,
       {
         method: 'GET',
@@ -514,13 +534,13 @@ export async function fetchJwEmptyClassrooms(
       { ...options, timeoutMs: 10_000 }
     );
     if (indexResp.ok) {
-      const html = await indexResp.text();
+      const html = indexResp.text;
       if (html && !html.includes('pwdEncryptSalt')) {
         filterOptions = parseEmptyClassroomOptionsHtml(html);
       }
     }
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
+    rethrowSyncInterruption(err, options.signal);
   }
 
   const effectiveParams: EmptyClassroomQueryParams = {
@@ -530,7 +550,7 @@ export async function fetchJwEmptyClassrooms(
   };
 
   const queryBody = encodeFormBody(buildEmptyClassroomQueryParams(effectiveParams));
-  const resp = await fetchWithTimeout(
+  const resp = await fetchJwText(
     `${jwBaseUrl}${prefix}${GDOU_JW_PATHS.emptyClassroomQuery}`,
     {
       method: 'POST',
@@ -546,7 +566,7 @@ export async function fetchJwEmptyClassrooms(
     { ...options, timeoutMs: 15_000 }
   );
 
-  const text = (await resp.text()).trim();
+  const text = resp.text.trim();
   if (
     resp.status === 901 ||
     text.includes('pwdEncryptSalt') ||
@@ -599,7 +619,7 @@ export async function fetchJwCampusCourses(
 
   for (const endpoint of GDOU_JW_PATHS.campusCourseQueries) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await fetchJwText(
         `${jwBaseUrl}${prefix}${endpoint}`,
         {
           method: 'POST',
@@ -614,7 +634,7 @@ export async function fetchJwCampusCourses(
         },
         { ...options, timeoutMs: 15_000 }
       );
-      const text = (await resp.text()).trim();
+      const text = resp.text.trim();
       if (
         resp.status === 901 ||
         text.includes('pwdEncryptSalt') ||
@@ -646,7 +666,7 @@ export async function fetchJwCampusCourses(
         };
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') throw err;
+      rethrowSyncInterruption(err, options.signal);
       lastError = err instanceof Error ? err.message : String(err);
     }
   }
@@ -743,6 +763,7 @@ export async function pullAllJwData(
   prefix: string;
   courses: CourseItem[];
   exams: ExamItem[];
+  examQueryFailed?: boolean;
   grades: GradeItem[];
   syncedPeriods?: PeriodTime[];
   detectedCampus?: string;
@@ -780,7 +801,7 @@ export async function pullAllJwData(
     try {
       snapshot = await runEmptyClassroom();
     } catch (firstErr) {
-      if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
+      rethrowSyncInterruption(firstErr, options.signal);
       const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
       if (errMsg.includes('901') || errMsg.includes('会话未激活') || errMsg.includes('会话可能已失效')) {
         await recoverJwSessionViaCas(session, options);
@@ -823,7 +844,7 @@ export async function pullAllJwData(
     try {
       searchRes = await runCampusSearch();
     } catch (firstErr) {
-      if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
+      rethrowSyncInterruption(firstErr, options.signal);
       const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
       if (errMsg.includes('901') || errMsg.includes('会话未激活')) {
         await recoverJwSessionViaCas(session, options);
@@ -855,7 +876,7 @@ export async function pullAllJwData(
   try {
     rawSchedule = await fetchJwScheduleJson(session.jwBaseUrl, prefix, xnm, xqm, options);
   } catch (firstErr) {
-    if (firstErr instanceof Error && firstErr.name === 'AbortError') throw firstErr;
+    rethrowSyncInterruption(firstErr, options.signal);
     // Automatic 1-shot CAS->JWXT ticket recovery if JWXT returned HTTP 901 before cookie settled
     await recoverJwSessionViaCas(session, options);
     const redetected = await detectJwPrefixAndTerm(session.jwBaseUrl, termOverride, options);
@@ -889,7 +910,7 @@ export async function pullAllJwData(
           log(`5b. 当前默认学期暂无排课，已自动切换至上一学期：${termLabel}`);
         }
       } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') throw err;
+        rethrowSyncInterruption(err, options.signal);
       }
     }
   }
@@ -920,13 +941,20 @@ export async function pullAllJwData(
   const baseGrades = parseZfGradesResponse(gradeRes.data);
 
   // Best-effort parallel pull of Grade Sub-scores, Graduation Curriculum Audit, and Today's Empty Room Snapshot
+  // Stop sibling requests immediately if any optional endpoint reports a lockout.
+  const batch = createBoundedSyncController(options.signal);
+  const batchOptions = { ...options, signal: batch.controller.signal };
   const [grades, graduationAudit, emptyClassroomSnapshot] = await Promise.all([
-    fetchJwGradeSubScoresBatch(session.jwBaseUrl, prefix, baseGrades, options).catch(
-      () => baseGrades
+    fetchJwGradeSubScoresBatch(session.jwBaseUrl, prefix, baseGrades, batchOptions).catch(
+      (error) => {
+        rethrowSyncInterruption(error, batchOptions.signal);
+        return baseGrades;
+      }
     ),
-    fetchJwGraduationAudit(session.jwBaseUrl, prefix, baseGrades, options).catch(() =>
-      buildLocalEstimatedGraduationAudit(baseGrades)
-    ),
+    fetchJwGraduationAudit(session.jwBaseUrl, prefix, baseGrades, batchOptions).catch((error) => {
+      rethrowSyncInterruption(error, batchOptions.signal);
+      return buildLocalEstimatedGraduationAudit(baseGrades);
+    }),
     fetchJwEmptyClassrooms(
       session.jwBaseUrl,
       prefix,
@@ -940,9 +968,16 @@ export async function pullAllJwData(
         dayOfWeek: getTodayDayOfWeek(),
         sections: guessCurrentSectionBlock(),
       },
-      { ...options, timeoutMs: 8_000 }
-    ).catch(() => undefined),
-  ]);
+      { ...batchOptions, timeoutMs: 8_000 }
+    ).catch((error) => {
+      rethrowSyncInterruption(error, batchOptions.signal);
+      return undefined;
+    }),
+  ]).finally(() => {
+    batch.controller.abort();
+    batch.cleanup();
+  });
+  if (options.signal?.aborted) throw createAbortError('已取消本次同步操作');
 
   const detailCount = grades.filter((g) => g.subScores && g.subScores.length > 0).length;
   log(
@@ -955,6 +990,7 @@ export async function pullAllJwData(
     prefix,
     courses: parsedSchedule.courses,
     exams,
+    examQueryFailed: Boolean(examRes.queryWarning),
     grades,
     syncedPeriods: syncedPeriods.length >= 8 ? syncedPeriods : undefined,
     detectedCampus: parsedSchedule.campusName,

@@ -50,10 +50,11 @@ export function parseWeekExpression(zcd: string): number[] {
       const start = parseInt(rangeMatch[1], 10);
       const end = parseInt(rangeMatch[2], 10);
       if (Number.isFinite(start) && Number.isFinite(end) && start <= end) {
-        for (let w = start; w <= end; w++) {
+        // Bound the loop itself, even when the input exceeds safe integer precision.
+        for (let w = Math.max(1, start); w <= Math.min(30, end); w++) {
           if (isOdd && w % 2 === 0) continue;
           if (isEven && w % 2 !== 0) continue;
-          if (w >= 1 && w <= 30) weeks.add(w);
+          weeks.add(w);
         }
       }
       continue;
@@ -269,11 +270,11 @@ export function parseZfScheduleResponse(raw: unknown): {
   campusName?: string;
   warnings: string[];
 } {
-  if (!raw || typeof raw !== 'object') {
-    return { courses: [], warnings: [] };
+  const obj = raw as Record<string, unknown> | null;
+  if (!obj || !Array.isArray(obj.kbList)) {
+    throw new Error('教务系统未返回有效课表，已保留本地数据。');
   }
-  const obj = raw as Record<string, unknown>;
-  const kbList = Array.isArray(obj.kbList) ? (obj.kbList as RawZfCourse[]) : [];
+  const kbList = obj.kbList as RawZfCourse[];
 
   const seen = new Set<string>();
   const usedIds = new Map<string, number>();
@@ -284,6 +285,7 @@ export function parseZfScheduleResponse(raw: unknown): {
 
   for (let idx = 0; idx < kbList.length; idx++) {
     const item = kbList[idx];
+    if (!item || typeof item !== 'object') continue;
     const name = firstNonEmpty(item.kcmc);
     if (!name) continue;
 
@@ -394,6 +396,9 @@ export function parseZfScheduleResponse(raw: unknown): {
     });
   }
 
+  if (kbList.length && !courses.length) {
+    throw new Error('无法识别教务系统返回的课程记录，已保留本地数据。');
+  }
   let termLabel: string | undefined;
   const xsxx = obj.xsxx as Record<string, unknown> | undefined;
   if (xsxx && xsxx.XNMC && xsxx.XQMMC) {

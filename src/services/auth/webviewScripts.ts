@@ -15,6 +15,7 @@ import {
 } from '../../constants/gdouEndpoints';
 import { deriveCurrentTermParams } from '../../constants/gdouTimetable';
 import { getTodayDayOfWeek } from '../scheduleParser';
+import { ACCOUNT_LOCK_PATTERN } from './httpClient';
 import { computeClampedTeachingWeek, guessCurrentSectionBlock } from './jwDataClient';
 import { AuxiliarySyncJob, SyncTermOverride } from './types';
 
@@ -226,25 +227,38 @@ export function buildIncognitoWebViewSyncScript(
         }
       }
 
+      var lockError = null;
+      var lockPattern = new RegExp(${JSON.stringify(ACCOUNT_LOCK_PATTERN.source)}, 'i');
       async function timedFetch(url, opts, timeoutMs) {
-        var ms = timeoutMs || 20000;
+        if (lockError) throw lockError;
         var rawFetch = window.__GDOU_RAW_FETCH__ || window.fetch;
-        if (typeof AbortController === 'function') {
-          var ac = new AbortController();
-          var timer = setTimeout(function() { ac.abort(); }, ms);
-          try {
-            var merged = Object.assign({}, opts || {}, { signal: ac.signal });
-            return await rawFetch.call(window, url, merged);
-          } finally {
-            clearTimeout(timer);
-          }
+        var ac = typeof AbortController === 'function' ? new AbortController() : null;
+        var merged = Object.assign({}, opts || {});
+        if (ac) merged.signal = ac.signal;
+        var timer;
+        try {
+          var request = rawFetch.call(window, url, merged).then(async function(resp) {
+            if (merged.redirect === 'manual') return resp;
+            var body = await resp.text();
+            if (lockPattern.test(body) && !/"(?:kbList|items|rows)"\\s*:\\s*\\[\\s*\\{/.test(body) &&
+                lockPattern.test(body.replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, ''))) {
+              lockError = new Error('检测到账号锁定或冻结，已停止同步。');
+              throw lockError;
+            }
+            return { ok: resp.ok, status: resp.status, text: function() { return body; } };
+          });
+          return await Promise.race([
+            request,
+            new Promise(function(_, reject) {
+              timer = setTimeout(function() {
+                reject(new Error('请求超时'));
+                if (ac) ac.abort();
+              }, timeoutMs || 20000);
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
         }
-        return await Promise.race([
-          rawFetch.call(window, url, opts || {}),
-          new Promise(function(_, reject) {
-            setTimeout(function() { reject(new Error('请求超时')); }, ms);
-          })
-        ]);
       }
 
       function stripUrlQuery(u) {
@@ -464,7 +478,9 @@ export function buildIncognitoWebViewSyncScript(
                 { credentials: 'include' },
                 8000
               );
-            } catch (e) {}
+            } catch (e) {
+              if (lockError) { post({ type: 'SYNC_ERROR', message: lockError.message }); return; }
+            }
             window.location.replace(
               ORIGINS.wfw + ORIGINS.authLogin + '?service=' + encodeURIComponent(ORIGINS.jwSsoService)
             );
@@ -635,6 +651,7 @@ export function buildIncognitoWebViewSyncScript(
                 break;
               }
             } catch (e) {
+              if (lockError) throw lockError;
               if (isWfwHome) break;
             }
           }
@@ -671,7 +688,7 @@ export function buildIncognitoWebViewSyncScript(
                     return;
                   }
                 }
-              } catch (e) {}
+              } catch (e) { if (lockError) throw lockError; }
             }
             // 3) Prime urlss="https://authserver.gdou.edu.cn" + Path=/authserver cookies before fallback auth
             try {
@@ -680,7 +697,7 @@ export function buildIncognitoWebViewSyncScript(
                 { credentials: 'include' },
                 6000
               );
-            } catch (e) {}
+            } catch (e) { if (lockError) throw lockError; }
             window.__GDOU_SYNC_RUNNING__ = false;
             post({ type: 'PROGRESS', message: '正在进入校外教务兜底认证页...' });
             window.location.replace(
@@ -700,6 +717,7 @@ export function buildIncognitoWebViewSyncScript(
           var kbJson = { kbList: [] };
           var periodTimesJson = null;
           var examJson = { items: [] };
+          var examListReceived = false;
           var gradeJson = { items: [] };
           var gradeSubScoresRaw = {};
           var curriculumRaw = null;
@@ -802,6 +820,9 @@ export function buildIncognitoWebViewSyncScript(
               return;
             }
             kbJson = JSON.parse(kbText);
+            if (!kbJson || !Array.isArray(kbJson.kbList)) {
+              throw new Error('教务系统未返回有效课表，已保留本地数据。');
+            }
             if ((!kbJson.kbList || kbJson.kbList.length === 0) && !${overrideXnm} && !${overrideXqm}) {
               var yNum = parseInt(xnm, 10);
               if (!isNaN(yNum)) {
@@ -881,6 +902,7 @@ export function buildIncognitoWebViewSyncScript(
                     },
                     body: encodeForm(examVariants[b])
                   }, 15000);
+                  var exText = (await exResp.text()).trim();
                   if (exResp.status === 401 || exResp.status === 403 || exResp.status === 429 || exResp.status === 901) {
                     examAbortedEarly = true;
                     break;
@@ -889,15 +911,18 @@ export function buildIncognitoWebViewSyncScript(
                     break;
                   }
                   if (!exResp.ok) continue;
-                  var exText = (await exResp.text()).trim();
-                  if (exText.charAt(0) === '{') {
-                    var parsed = JSON.parse(exText);
-                    if ((parsed.items && parsed.items.length > 0) || (parsed.rows && parsed.rows.length > 0)) {
-                      examJson = parsed;
+                  var parsed = JSON.parse(exText);
+                  var rows = Array.isArray(parsed) ? parsed : (parsed.items || parsed.rows);
+                  if (Array.isArray(rows)) {
+                    examListReceived = true;
+                    if (rows.length) {
+                      examJson = { items: rows };
                       break;
                     }
                   }
-                } catch (e) {}
+                } catch (e) {
+                  if (lockError) throw lockError;
+                }
               }
             }
 
@@ -1043,6 +1068,7 @@ export function buildIncognitoWebViewSyncScript(
             } catch (e) {}
           }
 
+          if (lockError) throw lockError;
           // Real HTTP-verified sequential logout (jw -> cas -> wfw) + web storage cleanup
           // Use redirect: 'manual' so 302s do not trigger cross-origin CORS failures, and run wfw/logout LAST
           // so WFWSESSID stays alive while jw/logout and wfw/authserver/logout execute.
@@ -1092,7 +1118,7 @@ export function buildIncognitoWebViewSyncScript(
             isWebVpn: isWebVpn,
             scheduleRaw: kbJson,
             periodTimesRaw: periodTimesJson,
-            examRaw: examJson,
+            examRaw: examListReceived ? examJson : null,
             gradeRaw: gradeJson,
             gradeSubScoresRaw: gradeSubScoresRaw,
             curriculumRaw: curriculumRaw,

@@ -23,13 +23,15 @@ const errors: string[] = [];
 function walkFiles(dir: string, exts: Set<string>, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'android' || entry.name === 'ios') {
+    const generatedRoot = dir === ROOT && ['android', 'ios', '.expo', 'dist'].includes(entry.name);
+    if (entry.name === 'node_modules' || entry.name === '.git' || generatedRoot) {
       continue;
     }
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       walkFiles(full, exts, out);
-    } else if (exts.has(path.extname(entry.name).toLowerCase())) {
+    } else if (exts.has(path.extname(entry.name).toLowerCase()) ||
+      (exts.has('.keystore') && entry.name.toLowerCase() === 'keystore.properties')) {
       out.push(full);
     }
   }
@@ -52,7 +54,11 @@ function stripJsComments(code: string): string {
 }
 
 // 2. Scan src/ files for anti-patterns and security regressions
-const srcFiles = walkFiles(path.join(ROOT, 'src'), new Set(['.ts', '.tsx']));
+const srcFiles = [
+  path.join(ROOT, 'App.tsx'),
+  path.join(ROOT, 'index.ts'),
+  ...walkFiles(path.join(ROOT, 'src'), new Set(['.ts', '.tsx'])),
+];
 for (const file of srcFiles) {
   const rel = path.relative(ROOT, file).replace(/\\/g, '/');
   const raw = fs.readFileSync(file, 'utf8');
@@ -64,10 +70,13 @@ for (const file of srcFiles) {
   if (/TODO:|FIXME:/.test(raw)) {
     errors.push(`Unresolved TODO/FIXME marker in production source: ${rel}`);
   }
-  if ((rel.includes('cryptoAes') || rel.includes('gdouAuth') || rel.includes('services/auth/')) && /\bMath\.random\s*\(/.test(codeOnly)) {
-    errors.push(`Disallowed non-CSPRNG Math.random() in crypto/auth module: ${rel}`);
+  if (/\bMath\.random\s*\(/.test(codeOnly)) {
+    errors.push(`Disallowed non-CSPRNG Math.random() in production source: ${rel}`);
   }
-  if (/(?:sessionLoggedOut|cookiesFlushed|storageCleaned)\s*:\s*true\b/.test(codeOnly)) {
+  if (rel !== 'src/services/auth/httpClient.ts' && /\bfetch\s*\(/.test(codeOnly)) {
+    errors.push('Use fetchWithTimeout for HTTP requests in ' + rel);
+  }
+  if (/(?:credentialsPurged|sessionLoggedOut|cookiesFlushed|storageCleaned)\s*:\s*true\b/.test(codeOnly)) {
     errors.push(`Hardcoded SyncReceipt verification flag in ${rel}`);
   }
   if (/-----BEGIN (?:PRIVATE|RSA PRIVATE|EC PRIVATE|OPENSSH PRIVATE) KEY-----/.test(raw)) {

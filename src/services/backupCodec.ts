@@ -1,19 +1,7 @@
 import appConfig from '../../app.json';
-import { createDefaultSettings, DEFAULT_SCHEDULE_APPEARANCE } from '../constants/gdouTimetable';
-import {
-  AlarmRule,
-  AppSettings,
-  PersistedAppData,
-  ScheduleWallpaperPreset,
-} from '../types/models';
-import {
-  createInitialAppData,
-  normalizeCampusPreset,
-  normalizeCustomPeriods,
-  normalizeTermArchives,
-  normalizeThemePreference,
-  SCHEMA_VERSION,
-} from './storageHelpers';
+import { PersistedAppData, ScheduleWallpaperPreset } from '../types/models';
+import { normalizePersistedData } from './persistedData';
+import { SCHEMA_VERSION } from './storageHelpers';
 import {
   findForbiddenCredentialKeys,
   sanitizeForZeroRetention,
@@ -45,36 +33,38 @@ export interface GdouLocalBackupEnvelope {
   data: PersistedAppData;
 }
 
+// Called only on a sanitized deep copy, never on the live state.
+function makePortable(data: PersistedAppData): PersistedAppData {
+  const appearance = data.settings.appearance;
+  delete appearance.customBackgroundUri;
+  appearance.wallpaperPreset = normalizePortableWallpaperPreset(appearance.wallpaperPreset);
+  for (const alarm of data.alarms) {
+    delete alarm.notificationId;
+    delete alarm.systemAlarmId;
+    alarm.enabled = false;
+  }
+  for (const courses of [
+    data.courses,
+    ...Object.values(data.termArchives ?? {}).map((term) => term.courses),
+    data.coupleSchedule?.courses ?? [],
+    data.campusSearchHistory?.courses ?? [],
+  ]) {
+    for (const course of courses) {
+      for (const todo of course.todos ?? []) delete todo.notificationId;
+    }
+  }
+  return data;
+}
+
 export function buildZeroRetentionBackupEnvelope(
   data: PersistedAppData,
   now: Date = new Date()
 ): GdouLocalBackupEnvelope {
-  const sanitized = sanitizeForZeroRetention(data);
-  const portableSettings = {
-    ...sanitized.settings,
-    appearance: {
-      ...(sanitized.settings.appearance ?? DEFAULT_SCHEDULE_APPEARANCE),
-      customBackgroundUri: undefined,
-      wallpaperPreset: normalizePortableWallpaperPreset(
-        sanitized.settings.appearance?.wallpaperPreset
-      ),
-    },
-  };
   const envelope: GdouLocalBackupEnvelope = {
     format: BACKUP_FORMAT_TAG,
     appVersion: appConfig.expo.version,
     exportedAtIso: now.toISOString(),
-    data: {
-      ...sanitized,
-      schemaVersion: SCHEMA_VERSION,
-      alarms: sanitized.alarms.map((a) => ({
-        ...a,
-        notificationId: undefined,
-        systemAlarmId: undefined,
-        enabled: false,
-      })),
-      settings: portableSettings,
-    },
+    data: makePortable(sanitizeForZeroRetention({ ...data, schemaVersion: SCHEMA_VERSION })),
   };
   const forbidden = findForbiddenCredentialKeys(envelope);
   if (forbidden.length > 0) {
@@ -120,63 +110,7 @@ export function parseAndValidateBackupJson(rawText: string): {
     throw new Error('未识别的海大课表备份格式（缺少 courses / exams / grades 数据）');
   }
 
-  const defaults = createInitialAppData();
-  const defaultSettings = createDefaultSettings();
-  const sanitized = sanitizeForZeroRetention(rawData);
-  const validSettings =
-    sanitized.settings && typeof sanitized.settings === 'object' ? sanitized.settings : undefined;
-  const validAppearance =
-    validSettings?.appearance && typeof validSettings.appearance === 'object'
-      ? validSettings.appearance
-      : undefined;
-  const mergedSettings: AppSettings = {
-    ...defaultSettings,
-    ...(validSettings ?? {}),
-    campusPreset: normalizeCampusPreset(validSettings?.campusPreset, defaultSettings.campusPreset),
-    customPeriods: normalizeCustomPeriods(
-      validSettings?.customPeriods,
-      defaultSettings.customPeriods
-    ),
-    themePreference: normalizeThemePreference(validSettings?.themePreference),
-    appearance: {
-      ...DEFAULT_SCHEDULE_APPEARANCE,
-      ...(validAppearance ?? {}),
-      customBackgroundUri: undefined,
-      wallpaperPreset: normalizePortableWallpaperPreset(validAppearance?.wallpaperPreset),
-    },
-    calendarOverrides: Array.isArray(validSettings?.calendarOverrides)
-      ? validSettings.calendarOverrides
-      : [],
-  };
-
-  const importedAlarms: AlarmRule[] = Array.isArray(sanitized.alarms)
-    ? sanitized.alarms
-        .filter((a): a is AlarmRule => Boolean(a && typeof a === 'object'))
-        .map((a) => ({
-          ...a,
-          enabled: false,
-          notificationId: undefined,
-          systemAlarmId: undefined,
-        }))
-    : [];
-
-  const normalized: PersistedAppData = {
-    ...defaults,
-    ...sanitized,
-    schemaVersion: SCHEMA_VERSION,
-    courses: Array.isArray(sanitized.courses) ? sanitized.courses : [],
-    exams: Array.isArray(sanitized.exams) ? sanitized.exams : [],
-    grades: Array.isArray(sanitized.grades) ? sanitized.grades : [],
-    alarms: importedAlarms,
-    coupleSchedule:
-      sanitized.coupleSchedule &&
-      typeof sanitized.coupleSchedule === 'object' &&
-      Array.isArray(sanitized.coupleSchedule.courses)
-        ? sanitized.coupleSchedule
-        : null,
-    termArchives: normalizeTermArchives(sanitized.termArchives),
-    settings: mergedSettings,
-  };
+  const normalized = makePortable(normalizePersistedData(rawData));
 
   return {
     data: normalized,

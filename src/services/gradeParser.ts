@@ -119,6 +119,7 @@ export function parseZfGradesResponse(raw: unknown): GradeItem[] {
 
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
+    if (!item || typeof item !== 'object') continue;
     const courseName = firstNonEmpty(item.kcmc);
     if (!courseName) continue;
 

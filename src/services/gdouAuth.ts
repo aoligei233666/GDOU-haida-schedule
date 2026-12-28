@@ -82,6 +82,26 @@ export type {
   WfwSubAuthState,
 };
 
+async function fetchAuthText(url: string, init: RequestInit, options: AuthRequestOptions) {
+  return fetchWithTimeout(url, init, options, async (response) => ({
+    status: response.status,
+    ok: response.ok,
+    headers: response.headers,
+    url: response.url,
+    text: response.status >= 300 && response.status < 400 ? '' : await response.text(),
+  }));
+}
+
+async function readCaptchaImage(resp: Response): Promise<string | undefined> {
+  if (!resp.ok) return undefined;
+  const rawType = resp.headers.get('content-type') || '';
+  const mimeType = rawType.split(';')[0].trim().toLowerCase();
+  if (!mimeType.startsWith('image/')) return undefined;
+  const buf = await resp.arrayBuffer();
+  if (!buf || buf.byteLength < 64) return undefined;
+  return `data:${mimeType};base64,${arrayBufferToBase64(buf)}`;
+}
+
 /**
  * Fast reachability check for campus-only `jw.gdou.edu.cn` (3.5s bounded timeout).
  * Uses `X-Gdou-Direct-Probe: 1` so native interceptors never rewrite this probe to `wfw`.
@@ -123,7 +143,7 @@ export async function probeGdouNetworkRoute(
 ): Promise<{ isWebVpn: boolean; finalUrl: string; html: string }> {
   const ua = options.userAgent ?? DEFAULT_DESKTOP_UA;
   try {
-    const netResp = await fetchWithTimeout(
+    const netResp = await fetchAuthText(
       GDOU_ENTRY_URL,
       {
         method: 'GET',
@@ -153,7 +173,7 @@ export async function probeGdouNetworkRoute(
     }
 
     const finalUrl = netResp.url || GDOU_ENTRY_URL;
-    const html = await netResp.text();
+    const html = netResp.text;
     if (finalUrl.includes('wfw.gdou.edu.cn') || html.includes('wfw.gdou.edu.cn')) {
       return { isWebVpn: true, finalUrl: finalUrl.includes('wfw.gdou.edu.cn') ? finalUrl : GDOU_JW_WFW_BASE, html };
     }
@@ -209,7 +229,7 @@ export async function prepareGdouAuthSession(
   let authOrigin = isWebVpn ? GDOU_WFW_ORIGIN : GDOU_AUTH_ORIGIN;
   let authLoginUrl = `${authOrigin}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(serviceUrl)}`;
 
-  let authResp = await fetchWithTimeout(
+  let authResp = await fetchAuthText(
     authLoginUrl,
     {
       method: 'GET',
@@ -228,12 +248,12 @@ export async function prepareGdouAuthSession(
     throw new Error('海大认证中心返回 HTTP 403，请关闭手机 VPN / 代理或切换 4G/5G 流量后重试');
   }
 
-  let authHtml = await authResp.text();
+  let authHtml = authResp.text;
 
   // Defensive fallback: if wfw `/authserver/login` ever returned 404 or missed login tokens,
   // prime `https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn` directly (official netcheck target).
   if (isWebVpn && (!authResp.ok || !extractHiddenInput(authHtml, 'pwdEncryptSalt'))) {
-    const primeResp = await fetchWithTimeout(
+    const primeResp = await fetchAuthText(
       GDOU_JW_WFW_BASE,
       {
         method: 'GET',
@@ -248,7 +268,7 @@ export async function prepareGdouAuthSession(
     if (primeResp.status === 403) {
       throw new Error('海大校外微门户返回 HTTP 403，请关闭手机 VPN / 代理或切换 4G/5G 流量后重试');
     }
-    const primeHtml = await primeResp.text();
+    const primeHtml = primeResp.text;
     if (extractHiddenInput(primeHtml, 'pwdEncryptSalt')) {
       authResp = primeResp;
       authHtml = primeHtml;
@@ -286,7 +306,7 @@ export async function prepareGdouAuthSession(
     } catch {
       // Best-effort stale MFA session cleanup before re-fetching login page
     }
-    authResp = await fetchWithTimeout(
+    authResp = await fetchAuthText(
       authLoginUrl,
       {
         method: 'GET',
@@ -298,7 +318,7 @@ export async function prepareGdouAuthSession(
       },
       options
     );
-    authHtml = await authResp.text();
+    authHtml = authResp.text;
   }
 
   // Register ephemeral per-session device fingerprint cookie after JSESSIONID & route are pinned
@@ -363,7 +383,7 @@ export async function checkGdouCaptcha(
   )}&_=${Date.now()}`;
 
   try {
-    const resp = await fetchWithTimeout(
+    const resp = await fetchAuthText(
       checkUrl,
       {
         method: 'GET',
@@ -372,6 +392,9 @@ export async function checkGdouCaptcha(
       },
       { ...options, timeoutMs: options.timeoutMs ?? 12_000 }
     );
+    if (isAccountLockedMessage(resp.text)) {
+      return { isNeed: false, checkFailed: true, errorMessage: '账号已锁定或冻结，已停止认证。' };
+    }
     if (!resp.ok) {
       return {
         isNeed: false,
@@ -379,7 +402,7 @@ export async function checkGdouCaptcha(
         errorMessage: `验证码状态探测返回 HTTP ${resp.status}`,
       };
     }
-    const text = (await resp.text()).trim();
+    const text = resp.text.trim();
     if (!text.startsWith('{')) {
       return {
         isNeed: false,
@@ -415,7 +438,7 @@ export async function fetchGdouCaptchaImage(
 ): Promise<string | undefined> {
   const ua = options.userAgent ?? DEFAULT_DESKTOP_UA;
   const imgUrl = `${session.authOrigin}${GDOU_AUTH_PATHS.getCaptcha}?${Date.now()}`;
-  const resp = await fetchWithTimeout(
+  return fetchWithTimeout(
     imgUrl,
     {
       method: 'GET',
@@ -426,16 +449,9 @@ export async function fetchGdouCaptchaImage(
         Referer: session.entryFinalUrl,
       },
     },
-    { ...options, timeoutMs: options.timeoutMs ?? 12_000 }
+    { ...options, timeoutMs: options.timeoutMs ?? 12_000 },
+    readCaptchaImage
   );
-  if (!resp.ok) return undefined;
-  const rawType = resp.headers.get('content-type') || '';
-  const mimeType = rawType.split(';')[0].trim().toLowerCase();
-  if (!mimeType.startsWith('image/')) return undefined;
-  const buf = await resp.arrayBuffer();
-  if (!buf || buf.byteLength < 64) return undefined;
-  const base64 = arrayBufferToBase64(buf);
-  return `data:${mimeType};base64,${base64}`;
 }
 
 /**
@@ -562,7 +578,7 @@ export async function requestGdouMfaDynamicCode(
   const origin = mfa.session.authOrigin;
 
   try {
-    await fetchWithTimeout(
+    const change = await fetchAuthText(
       `${origin}${GDOU_AUTH_PATHS.changeReAuthType}`,
       {
         method: 'POST',
@@ -580,14 +596,15 @@ export async function requestGdouMfaDynamicCode(
       },
       options
     );
+    if (isAccountLockedMessage(change.text)) throw new Error('账号已锁定或冻结，已停止发送验证码。');
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
+    if (err instanceof Error && (err.name === 'AbortError' || isAccountLockedMessage(err.message))) throw err;
   }
 
   const authCodeTypeName =
     reAuthType === '4' ? 'reAuthWChatDynamicCodeType' : 'reAuthDynamicCodeType';
 
-  const resp = await fetchWithTimeout(
+  const resp = await fetchAuthText(
     `${origin}${GDOU_AUTH_PATHS.getReAuthCode}`,
     {
       method: 'POST',
@@ -605,11 +622,13 @@ export async function requestGdouMfaDynamicCode(
     options
   );
 
+  const rawText = resp.text.trim();
+  if (isAccountLockedMessage(rawText)) {
+    throw new Error('账号已锁定或冻结，已停止发送验证码，请通过学校官方渠道核实。');
+  }
   if (!resp.ok) {
     throw new Error(`发送多因子验证码失败 (HTTP ${resp.status})`);
   }
-
-  const rawText = (await resp.text()).trim();
   if (rawText.includes('pwdEncryptSalt') && !rawText.startsWith('{')) {
     throw new Error('多因子认证会话已过期，请返回重新发起登录');
   }
@@ -660,7 +679,7 @@ export async function fetchWfwSubAuthCaptchaImage(
 ): Promise<string | undefined> {
   const ua = options.userAgent ?? DEFAULT_DESKTOP_UA;
   const imgUrl = `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.getCaptcha}?${Date.now()}`;
-  const resp = await fetchWithTimeout(
+  return fetchWithTimeout(
     imgUrl,
     {
       method: 'GET',
@@ -671,16 +690,9 @@ export async function fetchWfwSubAuthCaptchaImage(
         Referer: `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.login}`,
       },
     },
-    { ...options, timeoutMs: options.timeoutMs ?? 12_000 }
+    { ...options, timeoutMs: options.timeoutMs ?? 12_000 },
+    readCaptchaImage
   );
-  if (!resp.ok) return undefined;
-  const rawType = resp.headers.get('content-type') || '';
-  const mimeType = rawType.split(';')[0].trim().toLowerCase();
-  if (!mimeType.startsWith('image/')) return undefined;
-  const buf = await resp.arrayBuffer();
-  if (!buf || buf.byteLength < 64) return undefined;
-  const base64 = arrayBufferToBase64(buf);
-  return `data:${mimeType};base64,${base64}`;
 }
 
 async function checkWfwSubAuthCaptcha(
@@ -695,7 +707,7 @@ async function checkWfwSubAuthCaptcha(
     const checkUrl = `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.checkNeedCaptcha}?username=${encodeURIComponent(
       trimmed
     )}&_=${Date.now()}`;
-    const resp = await fetchWithTimeout(
+    const resp = await fetchAuthText(
       checkUrl,
       {
         method: 'GET',
@@ -704,15 +716,16 @@ async function checkWfwSubAuthCaptcha(
       },
       { ...options, timeoutMs: 10_000 }
     );
+    if (isAccountLockedMessage(resp.text)) throw new Error('账号已锁定或冻结，已停止认证。');
     if (!resp.ok) return { isNeed: false };
-    const text = (await resp.text()).trim();
+    const text = resp.text.trim();
     if (!text.startsWith('{')) return { isNeed: false };
     const data = JSON.parse(text) as { isNeed?: boolean };
     if (!data?.isNeed) return { isNeed: false };
     const imageDataUri = await fetchWfwSubAuthCaptchaImage(session, options).catch(() => undefined);
     return { isNeed: true, imageDataUri };
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
+    if (err instanceof Error && (err.name === 'AbortError' || isAccountLockedMessage(err.message))) throw err;
     return { isNeed: false };
   }
 }
@@ -777,7 +790,7 @@ export async function submitGdouMfaAndCompleteSync(
     });
     ephemeralCode = '';
 
-    const submitResp = await fetchWithTimeout(
+    const submitResp = await fetchAuthText(
       `${origin}${GDOU_AUTH_PATHS.reAuthSubmit}`,
       {
         method: 'POST',
@@ -792,7 +805,11 @@ export async function submitGdouMfaAndCompleteSync(
       reqOpts
     );
 
-    const submitText = (await submitResp.text()).trim();
+    const submitText = submitResp.text.trim();
+    if (isAccountLockedMessage(submitText)) {
+      shouldLogoutSession = true;
+      throw new Error('账号已锁定或冻结，已停止二次认证，请通过学校官方渠道核实。');
+    }
     if (submitResp.status === 403) {
       throw new Error('二次认证请求返回 HTTP 403，请关闭手机 VPN / 代理或切换 4G/5G 流量后重试');
     }
@@ -892,6 +909,7 @@ export async function submitGdouMfaAndCompleteSync(
       result: {
         courses: pulled.courses,
         exams: pulled.exams,
+        examQueryFailed: pulled.examQueryFailed,
         grades: pulled.grades,
         syncedPeriods: pulled.syncedPeriods,
         detectedCampus: pulled.detectedCampus,
@@ -991,7 +1009,7 @@ export async function completeWfwSubAuthAndSync(
       `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.login}?service=` +
       encodeURIComponent(GDOU_JW_SSO_SERVICE);
 
-    const wfwPostResp = await fetchWithTimeout(
+    const wfwPostResp = await fetchAuthText(
       wfwAuthPostUrl,
       {
         method: 'POST',
@@ -1020,7 +1038,7 @@ export async function completeWfwSubAuthAndSync(
       throw new Error('认证请求过于频繁，请等待 30 秒后再试');
     }
     const wfwPostUrl = wfwPostResp.url || '';
-    const wfwPostHtml = await wfwPostResp.text();
+    const wfwPostHtml = wfwPostResp.text;
     if (isAccountLockedMessage(wfwPostHtml)) {
       throw new Error(
         '检测到海大账号已触发临时锁定/冻结保护，已立即熔断停止所有请求。请等待 15–30 分钟自动解冻或前往官方找回密码页面自助解冻。'
@@ -1116,6 +1134,7 @@ export async function completeWfwSubAuthAndSync(
       result: {
         courses: pulled.courses,
         exams: pulled.exams,
+        examQueryFailed: pulled.examQueryFailed,
         grades: pulled.grades,
         syncedPeriods: pulled.syncedPeriods,
         detectedCampus: pulled.detectedCampus,
@@ -1207,7 +1226,7 @@ async function completeCasToJwHandoff(
       const p1TicketUrl = `${session.authOrigin}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(
         GDOU_JW_SSO_SERVICE
       )}`;
-      const ticketResp = await fetchWithTimeout(
+      const ticketResp = await fetchAuthText(
         p1TicketUrl,
         {
           method: 'GET',
@@ -1230,7 +1249,7 @@ async function completeCasToJwHandoff(
               /^https:\/\/authserver\.gdou\.edu\.cn(\/authserver\/)/i,
               `${GDOU_WFW_ORIGIN}$1`
             );
-            const mfaViewResp = await fetchWithTimeout(
+            const mfaViewResp = await fetchAuthText(
               mfaUrl,
               {
                 method: 'GET',
@@ -1242,7 +1261,7 @@ async function completeCasToJwHandoff(
               },
               options
             );
-            const mfaHtml = await mfaViewResp.text();
+            const mfaHtml = mfaViewResp.text;
             if (isMfaChallengeResponse(mfaViewResp.url || '', mfaHtml)) {
               const userIdMatch = mfaHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
               const typeMatch = mfaHtml.match(/"reAuthType"\s*:\s*"([34])"/);
@@ -1283,7 +1302,7 @@ async function completeCasToJwHandoff(
           }
         }
       } else if (ticketResp.ok) {
-        const ticketHtml = await ticketResp.text();
+        const ticketHtml = ticketResp.text;
         if (isMfaChallengeResponse(ticketResp.url || '', ticketHtml)) {
           const userIdMatch = ticketHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
           const typeMatch = ticketHtml.match(/"reAuthType"\s*:\s*"([34])"/);
@@ -1344,7 +1363,7 @@ async function completeCasToJwHandoff(
         const outerJwTicketUrl = `${GDOU_AUTH_ORIGIN}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(
           GDOU_JW_SSO_SERVICE
         )}`;
-        const outerResp = await fetchWithTimeout(
+        const outerResp = await fetchAuthText(
           outerJwTicketUrl,
           {
             method: 'GET',
@@ -1363,7 +1382,7 @@ async function completeCasToJwHandoff(
           if (rawLoc) {
             const upgradedLoc = upgradeGdouHttpToHttps(rawLoc) ?? rawLoc;
             if (upgradedLoc.includes('reAuthLoginView.do')) {
-              const mfaViewResp = await fetchWithTimeout(
+              const mfaViewResp = await fetchAuthText(
                 upgradedLoc,
                 {
                   method: 'GET',
@@ -1375,7 +1394,7 @@ async function completeCasToJwHandoff(
                 },
                 options
               );
-              const mfaHtml = await mfaViewResp.text();
+              const mfaHtml = mfaViewResp.text;
               if (isMfaChallengeResponse(mfaViewResp.url || '', mfaHtml)) {
                 const userIdMatch = mfaHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
                 const typeMatch = mfaHtml.match(/"reAuthType"\s*:\s*"([34])"/);
@@ -1404,7 +1423,7 @@ async function completeCasToJwHandoff(
                 wrappedJwTicketUrl.includes('wfw.gdou.edu.cn/https://jw.gdou.edu.cn') ||
                 wrappedJwTicketUrl.includes('ticket=')
               ) {
-                const exchangeResp = await fetchWithTimeout(
+                const exchangeResp = await fetchAuthText(
                   wrappedJwTicketUrl,
                   {
                     method: 'GET',
@@ -1416,7 +1435,7 @@ async function completeCasToJwHandoff(
                   },
                   options
                 );
-                const exchangeHtml = await exchangeResp.text();
+                const exchangeHtml = exchangeResp.text;
                 if (
                   exchangeResp.ok &&
                   isJwPortalReadyResponse(exchangeResp.url || '', exchangeHtml)
@@ -1428,7 +1447,7 @@ async function completeCasToJwHandoff(
           }
         } else if (outerResp.ok) {
           const bridgeUrl = outerResp.url || '';
-          const bridgeHtml = await outerResp.text();
+          const bridgeHtml = outerResp.text;
           if (isMfaChallengeResponse(bridgeUrl, bridgeHtml)) {
             const userIdMatch = bridgeHtml.match(/"reAuthUserId"\s*:\s*"([^"]+)"/);
             const typeMatch = bridgeHtml.match(/"reAuthType"\s*:\s*"([34])"/);
@@ -1462,7 +1481,7 @@ async function completeCasToJwHandoff(
     }
 
     // Phase 2 -> Fallback: probe proxied jw entry inside active WFWSESSID
-    const jwEntryResp = await fetchWithTimeout(
+    const jwEntryResp = await fetchAuthText(
       GDOU_JW_WFW_BASE,
       {
         method: 'GET',
@@ -1477,7 +1496,7 @@ async function completeCasToJwHandoff(
     if (jwEntryResp.status === 403) {
       throw new Error('校外微门户 (wfw.gdou.edu.cn) 返回 HTTP 403，请关闭手机 VPN / 代理或切换 4G/5G 流量后重试');
     }
-    const jwEntryHtml = await jwEntryResp.text();
+    const jwEntryHtml = jwEntryResp.text;
     let salt2 = extractHiddenInput(jwEntryHtml, 'pwdEncryptSalt');
     let exe2 = extractHiddenInput(jwEntryHtml, 'execution');
     let lt2 = extractHiddenInput(jwEntryHtml, 'lt');
@@ -1496,7 +1515,7 @@ async function completeCasToJwHandoff(
       const authWfwLoginUrl = `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.login}?service=${encodeURIComponent(
         GDOU_JW_SSO_SERVICE
       )}`;
-      const authWfwResp = await fetchWithTimeout(
+      const authWfwResp = await fetchAuthText(
         authWfwLoginUrl,
         {
           method: 'GET',
@@ -1512,7 +1531,7 @@ async function completeCasToJwHandoff(
         throw new Error('校外微门户认证通道返回 HTTP 403，请关闭手机 VPN / 代理或切换 4G/5G 流量后重试');
       }
       if (authWfwResp.ok) {
-        const authWfwHtml = await authWfwResp.text();
+        const authWfwHtml = authWfwResp.text;
         const freshSalt = extractHiddenInput(authWfwHtml, 'pwdEncryptSalt');
         const freshExe = extractHiddenInput(authWfwHtml, 'execution');
         const freshLt = extractHiddenInput(authWfwHtml, 'lt');
@@ -1581,7 +1600,7 @@ async function completeCasToJwHandoff(
       `${GDOU_AUTH_WFW_BASE}${GDOU_AUTH_PATHS.login}?service=` +
       encodeURIComponent(GDOU_JW_SSO_SERVICE);
 
-    const wfwPostResp = await fetchWithTimeout(
+    const wfwPostResp = await fetchAuthText(
       wfwAuthPostUrl,
       {
         method: 'POST',
@@ -1609,7 +1628,7 @@ async function completeCasToJwHandoff(
       throw new Error('认证请求过于频繁，请等待 30 秒后再试');
     }
     const wfwPostUrl = wfwPostResp.url || '';
-    const wfwPostHtml = await wfwPostResp.text();
+    const wfwPostHtml = wfwPostResp.text;
     if (isAccountLockedMessage(wfwPostHtml)) {
       throw new Error(
         '检测到海大账号已触发临时锁定/冻结保护，已立即熔断停止所有请求。请等待 15–30 分钟自动解冻或前往官方找回密码页面自助解冻。'
@@ -1741,7 +1760,7 @@ export async function executeOneShotGdouSync(
       typeof session.preparedAtMs === 'number' && Date.now() - session.preparedAtMs < 90_000;
 
     if (!activeSalt || !activeExecution || (!captcha && !isPreparedFresh)) {
-      let preLoginResp = await fetchWithTimeout(
+      let preLoginResp = await fetchAuthText(
         loginAction,
         {
           method: 'GET',
@@ -1753,7 +1772,7 @@ export async function executeOneShotGdouSync(
         },
         reqOpts
       );
-      let preLoginHtml = await preLoginResp.text();
+      let preLoginHtml = preLoginResp.text;
       if (
         (preLoginResp.url || '').includes('reAuthLoginView.do') ||
         preLoginHtml.includes('reAuthParams')
@@ -1774,7 +1793,7 @@ export async function executeOneShotGdouSync(
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') throw err;
         }
-        preLoginResp = await fetchWithTimeout(
+        preLoginResp = await fetchAuthText(
           loginAction,
           {
             method: 'GET',
@@ -1786,7 +1805,7 @@ export async function executeOneShotGdouSync(
           },
           reqOpts
         );
-        preLoginHtml = await preLoginResp.text();
+        preLoginHtml = preLoginResp.text;
       }
       activeSalt = extractHiddenInput(preLoginHtml, 'pwdEncryptSalt') || activeSalt;
       activeExecution = extractHiddenInput(preLoginHtml, 'execution') || activeExecution;
@@ -1814,7 +1833,7 @@ export async function executeOneShotGdouSync(
     }
     log('2. 密码已完成本地 AES-128-CBC (CSPRNG) 加密，正在提交统一身份认证...');
 
-    const loginResp = await fetchWithTimeout(
+    const loginResp = await fetchAuthText(
       loginAction,
       {
         method: 'POST',
@@ -1840,7 +1859,14 @@ export async function executeOneShotGdouSync(
     );
 
     const loginFinalUrl = loginResp.url || '';
-    const loginHtml = await loginResp.text();
+    const loginHtml = loginResp.text;
+
+    if (isAccountLockedMessage(loginHtml)) {
+      rawPassword = '';
+      throw new Error(
+        '检测到海大账号已触发临时锁定/冻结保护，已立即熔断停止请求。请等待 15–30 分钟自动解冻，或通过海大官方找回密码入口自助解冻。'
+      );
+    }
 
     // Multi-Factor Re-Authentication (reAuthLoginView.do) — immediately drop rawPassword (zero retention!)
     if (isMfaChallengeResponse(loginFinalUrl, loginHtml)) {
@@ -1875,13 +1901,6 @@ export async function executeOneShotGdouSync(
           previousSteps: steps,
         },
       };
-    }
-
-    if (isAccountLockedMessage(loginHtml)) {
-      rawPassword = '';
-      throw new Error(
-        '检测到海大账号已触发临时锁定/冻结保护，已立即熔断停止请求。请等待 15–30 分钟自动解冻，或通过海大官方找回密码入口自助解冻。'
-      );
     }
 
     const isAuthOrErrorPage =
@@ -2007,6 +2026,7 @@ export async function executeOneShotGdouSync(
       result: {
         courses: pulled.courses,
         exams: pulled.exams,
+        examQueryFailed: pulled.examQueryFailed,
         grades: pulled.grades,
         syncedPeriods: pulled.syncedPeriods,
         detectedCampus: pulled.detectedCampus,

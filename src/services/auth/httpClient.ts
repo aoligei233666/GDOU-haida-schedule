@@ -119,9 +119,11 @@ export function clearPendingMfaSecret(): void {
   // Intentionally empty: zero module-level credential storage exists.
 }
 
+export const ACCOUNT_LOCK_PATTERN = /冻结|锁定|已被锁|密码错误次数过多|账号异常|account\s*locked|temporarily\s*locked/i;
+
 export function isAccountLockedMessage(text: string): boolean {
   const s = String(text ?? '');
-  return /冻结|锁定|已被锁|密码错误次数过多|账号异常|account\s*locked|temporarily\s*locked/i.test(s);
+  return ACCOUNT_LOCK_PATTERN.test(s);
 }
 
 export function createAbortError(message: string): Error {
@@ -134,45 +136,56 @@ export function createAbortError(message: string): Error {
  * Unified bounded-timeout + cancellable fetch wrapper.
  * Every outbound HTTP request in gdouAuth passes through this guard so no request can hang indefinitely.
  */
-export async function fetchWithTimeout(
+export function fetchWithTimeout(
+  url: string, init?: RequestInit, options?: AuthRequestOptions
+): Promise<Response>;
+export function fetchWithTimeout<T>(
+  url: string, init: RequestInit, options: AuthRequestOptions, consume: (response: Response) => Promise<T>
+): Promise<T>;
+export async function fetchWithTimeout<T>(
   url: string,
   init: RequestInit = {},
-  options: AuthRequestOptions = {}
-): Promise<Response> {
+  options: AuthRequestOptions = {},
+  consume?: (response: Response) => Promise<T>
+): Promise<Response | T> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  const externalSignal = options.signal;
-
-  if (externalSignal?.aborted) {
-    if (externalSignal.reason === OVERALL_TIMEOUT_REASON) {
-      throw new Error(
-        `整体同步超时（${Math.round(OVERALL_SYNC_TIMEOUT_MS / 1000)} 秒），请检查网络连接（若开启代理/VPN 请先关闭）或切换「官网无痕网页」`
-      );
-    }
-    throw createAbortError('已取消本次同步操作');
-  }
-
+  const signals = new Set<AbortSignal>();
+  if (init.signal) signals.add(init.signal);
+  if (options.signal) signals.add(options.signal);
   const controller = new AbortController();
   let timedOut = false;
-
   const onExternalAbort = () => {
-    controller.abort(externalSignal?.reason);
+    const aborted = Array.from(signals).find((signal) => signal.aborted);
+    controller.abort(aborted?.reason);
   };
-  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-
+  // Some transports do not settle a pending fetch or body reader on abort.
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(createAbortError('请求已取消')), {
+      once: true,
+    });
+  });
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
   }, timeoutMs);
-
   try {
+    for (const signal of signals) {
+      if (signal.aborted) {
+        onExternalAbort();
+        return await cancelled;
+      }
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     const safeHeaders = isNativeMobileRuntime()
       ? init.headers
       : stripInternalControlHeaders(init.headers);
-    return await fetch(url, {
+    const request = fetch(url, {
       ...init,
       headers: safeHeaders,
       signal: controller.signal,
     });
+    const response = await Promise.race([request, cancelled]);
+    return consume ? await Promise.race([consume(response), cancelled]) : response;
   } catch (err) {
     if (timedOut) {
       const secs = Math.max(1, Math.round(timeoutMs / 1000));
@@ -182,6 +195,9 @@ export async function fetchWithTimeout(
           `请求超时（连接 jw.gdou.edu.cn 超过 ${secs} 秒）：校园网直连不可达，请切换上方「校外微门户」通道重试`
         );
       }
+      if (host && !host.endsWith('.gdou.edu.cn')) {
+        throw new Error(`请求超时（连接 ${host} 超过 ${secs} 秒）`);
+      }
       if (host) {
         throw new Error(
           `请求超时（连接 ${host} 超过 ${secs} 秒），请检查网络连接（若开启 VPN/代理 请先关闭）或切换「官网无痕网页」`
@@ -189,7 +205,8 @@ export async function fetchWithTimeout(
       }
       throw new Error(`请求超时（${secs} 秒），请检查网络连接或切换「官网无痕网页」`);
     }
-    if (externalSignal?.aborted) {
+    const externalSignal = Array.from(signals).find((signal) => signal.aborted);
+    if (externalSignal) {
       if (externalSignal.reason === OVERALL_TIMEOUT_REASON) {
         throw new Error(
           `整体同步超时（${Math.round(OVERALL_SYNC_TIMEOUT_MS / 1000)} 秒），请检查网络连接（若开启代理/VPN 请先关闭）或切换「官网无痕网页」`
@@ -203,7 +220,7 @@ export async function fetchWithTimeout(
     throw err;
   } finally {
     clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onExternalAbort);
+    for (const signal of signals) signal.removeEventListener('abort', onExternalAbort);
   }
 }
 

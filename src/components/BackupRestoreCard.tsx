@@ -23,12 +23,13 @@ import { PersistedAppData } from '../types/models';
 
 interface Props {
   appData: PersistedAppData;
-  onRestoreBackupData: (restored: PersistedAppData) => void;
+  onRestoreBackupData: (restored: PersistedAppData) => Promise<void>;
 }
 
 export const BackupRestoreCard: React.FC<Props> = ({ appData, onRestoreBackupData }) => {
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
+  const [restoring, setRestoring] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [jsonInput, setJsonInput] = useState('');
@@ -51,18 +52,27 @@ export const BackupRestoreCard: React.FC<Props> = ({ appData, onRestoreBackupDat
   };
 
   const handleValidateAndRestore = () => {
+    if (restoring) return;
     try {
       const parsed = parseAndValidateBackupJson(jsonInput);
       const { summary } = parsed;
       Alert.alert(
         '确认恢复本地备份',
-        `解析成功（已通过零凭据脱敏清洗）：\n• 课程：${summary.coursesCount} 门\n• 考试：${summary.examsCount} 场\n• 成绩：${summary.gradesCount} 条\n• 归档学期：${summary.archivedTermsCount} 个\n• 情侣课表：${summary.hasCouple ? '包含' : '无'}\n\n确认覆盖当前设备数据吗？（闹钟需在恢复后重新一键激活）`,
+        `解析成功（已通过零凭据脱敏清洗）：\n• 课程：${summary.coursesCount} 门\n• 考试：${summary.examsCount} 场\n• 成绩：${summary.gradesCount} 条\n• 归档学期：${summary.archivedTermsCount} 个\n• 情侣课表：${summary.hasCouple ? '包含' : '无'}\n\n确认覆盖当前设备数据吗？（将清理旧通知，闹钟和作业提醒需重新设置，Android 系统时钟中的闹钟请手动检查）`,
         [
           { text: '取消', style: 'cancel' },
           {
             text: '确认恢复',
-            onPress: () => {
-              onRestoreBackupData(parsed.data);
+            onPress: async () => {
+              setRestoring(true);
+              try {
+                await onRestoreBackupData(parsed.data);
+              } catch {
+                Alert.alert('恢复失败', '无法写入本地存储，请检查剩余空间后重试。');
+                return;
+              } finally {
+                setRestoring(false);
+              }
               setRestoreModalOpen(false);
               setJsonInput('');
               Alert.alert('换机恢复完成', '课表、多学期归档、成绩、作业 DDL 与自定义作息均已还原！');
@@ -115,9 +125,10 @@ export const BackupRestoreCard: React.FC<Props> = ({ appData, onRestoreBackupDat
         visible={restoreModalOpen}
         transparent
         animationType="slide"
-        onRequestClose={() => setRestoreModalOpen(false)}
+        onRequestClose={() => { if (!restoring) setRestoreModalOpen(false); }}
       >
         <KeyboardAvoidingView
+          pointerEvents={restoring ? 'none' : 'auto'}
           style={styles.modalBackdrop}
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >

@@ -37,6 +37,7 @@ function isForbiddenKey(key: string): boolean {
   return (
     FORBIDDEN_CREDENTIAL_KEYS.has(lower) ||
     FORBIDDEN_CREDENTIAL_KEYS.has(key) ||
+    lower === '__proto__' ||
     lower.startsWith('x-gdou-')
   );
 }
@@ -44,7 +45,7 @@ function isForbiddenKey(key: string): boolean {
 const SENSITIVE_VALUE_RULES: Array<{ pattern: RegExp; replacement: string }> = [
   {
     pattern:
-      /(\b(?:JSESSIONID|WFWSESSID|CASTGC|TGC|pwdEncryptSalt|password|passwd|ticket|token)\s*=\s*)([^;&\s"'<>]+)/gi,
+      /(\b(?:JSESSIONID|WFWSESSID|CASTGC|TGC|sessionid|pwdEncryptSalt|username|password|passwd|pwd|ticket|token|smscode|dynamiccode|authcode|captcha|execution)\s*=\s*)([^;&\s"'<>]+)/gi,
     replacement: '$1[REDACTED]',
   },
   {
@@ -57,7 +58,7 @@ const SENSITIVE_VALUE_RULES: Array<{ pattern: RegExp; replacement: string }> = [
   },
   {
     pattern:
-      /("(?:password|passwd|pwd|token|cookie|authorization|secret|castgc|jsessionid|wfwsessid|ticket|smscode)"\s*:\s*")(?!\[REDACTED\]")([^"]+)(")/gi,
+      /("(?:username|password|passwd|pwd|token|cookie|authorization|secret|castgc|jsessionid|wfwsessid|ticket|smscode|dynamiccode|authcode|captcha|execution)"\s*:\s*")(?!\[REDACTED\]")((?:\\.|[^"\\])+)(")/gi,
     replacement: '$1[REDACTED]$3',
   },
   {
@@ -78,15 +79,7 @@ export function sanitizeEndpointUrl(rawUrl: string): string {
 }
 
 export function containsSensitiveCredentialValue(text: string): boolean {
-  if (!text) return false;
-  for (const { pattern } of SENSITIVE_VALUE_RULES) {
-    pattern.lastIndex = 0;
-    if (pattern.test(text)) {
-      pattern.lastIndex = 0;
-      return true;
-    }
-  }
-  return false;
+  return Boolean(text) && redactSensitiveStringValues(text) !== text;
 }
 
 export function redactSensitiveStringValues(text: string): string {

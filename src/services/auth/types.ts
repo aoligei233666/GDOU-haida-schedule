@@ -76,6 +76,7 @@ export interface WfwSubAuthState {
 export interface SyncResult {
   courses: CourseItem[];
   exams: ExamItem[];
+  examQueryFailed?: boolean;
   grades: GradeItem[];
   syncedPeriods?: PeriodTime[];
   detectedCampus?: string;

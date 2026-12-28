@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { generateSecureHex } from '../services/cryptoAes';
 import { DAY_FULL_LABELS } from '../constants/gdouTimetable';
 import { parseWeekExpression } from '../services/scheduleParser';
 import { AppColorPalette } from '../theme/colors';
@@ -83,7 +84,7 @@ export const ManualCourseModal: React.FC<Props> = ({
     }
 
     const created: CourseItem = {
-      id: `manual-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      id: `manual-${Date.now()}-${generateSecureHex(6)}`,
       name: trimmedName,
       code: '',
       teacher: teacher.trim() || '自定义',

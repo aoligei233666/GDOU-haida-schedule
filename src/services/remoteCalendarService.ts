@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from './auth/httpClient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setDynamicTermStartDates } from '../constants/gdouTimetable';
 import { setDynamicCalendarPresets } from './academicCalendar';
@@ -55,32 +56,23 @@ export async function refreshRemoteCampusCalendar(
   let validated: RemoteCampusCalendarConfig | null = null;
   for (const url of candidates) {
     if (signal?.aborted) return null;
-    const ac = new AbortController();
-    const onExtAbort = () => ac.abort();
-    signal?.addEventListener('abort', onExtAbort, { once: true });
-    const timer = setTimeout(() => ac.abort(), 6_000);
     try {
-      const resp = await fetch(url, {
-        method: 'GET',
-        credentials: 'omit',
-        headers: { Accept: 'application/json' },
-        signal: ac.signal,
-      });
-      if (!resp.ok) continue;
-      const json = await resp.json();
+      const json: unknown = await fetchWithTimeout(
+        url,
+        { method: 'GET', credentials: 'omit', headers: { Accept: 'application/json' } },
+        { signal, timeoutMs: 6_000 },
+        async (response) => response.ok ? response.json() : null
+      );
       const parsed = validateRemoteCalendarPayload(json);
       if (!parsed) continue;
       validated = parsed;
       break;
     } catch {
       // Try next mirror
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onExtAbort);
     }
   }
 
-  if (!validated) return null;
+  if (!validated || signal?.aborted) return null;
   applyRemoteCalendarConfig(validated);
   try {
     await AsyncStorage.setItem(REMOTE_CALENDAR_CACHE_KEY, JSON.stringify(validated));

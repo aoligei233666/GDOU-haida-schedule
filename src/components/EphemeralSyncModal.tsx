@@ -162,6 +162,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
   const bridgeTokenRef = useRef<string>(bridgeToken);
   const routePrefRef = useRef<GdouRoutePref>(webViewRoutePref);
   const autoReinitCountRef = useRef<number>(0);
+  const webViewGeneration = useRef(0);
   const webViewCompletingRef = useRef<boolean>(false);
   const lastRedirectRewriteRef = useRef<{ url: string; ts: number }>({ url: '', ts: 0 });
   const webViewCurrentUrlRef = useRef<string>('');
@@ -287,12 +288,14 @@ export const EphemeralSyncModal: React.FC<Props> = ({
       }
       wipeFormInputs(false);
       setSyncing(false);
+      setPreparing(false);
       setMfaChallenge(null);
       setWfwSubAuth(null);
       setSession(null);
       autoReinitCountRef.current = 0;
     }
     return () => {
+      webViewGeneration.current++;
       clearPendingWebViewRedirectTimer();
       abortActiveRequests();
     };
@@ -359,6 +362,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
         signal: ac.signal,
         routePref: effectivePref,
       });
+      if (ac.signal.aborted) return null;
       setSession(prepared);
       setProbedWebViewIsVpn(prepared.isWebVpn);
       const targetUser = (autoCheckUsername ?? '').trim();
@@ -366,6 +370,12 @@ export const EphemeralSyncModal: React.FC<Props> = ({
         setCheckingCaptcha(true);
         try {
           const res = await checkGdouCaptcha(prepared, targetUser, { signal: ac.signal });
+          if (ac.signal.aborted) return null;
+          if (res.errorMessage && isAccountLockedMessage(res.errorMessage)) {
+            setSession(null);
+            setErrorText(res.errorMessage);
+            return null;
+          }
           if (res.checkFailed && res.errorMessage && !preserveError) {
             setErrorText(res.errorMessage);
           }
@@ -402,7 +412,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
       );
       return null;
     } finally {
-      setPreparing(false);
+      if (activeAbortRef.current === ac) setPreparing(false);
     }
   };
 
@@ -455,6 +465,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
     setCheckingCaptcha(true);
     try {
       const res = await checkGdouCaptcha(session, trimmed, { signal: ac.signal });
+      if (ac.signal.aborted) return;
       setNeedCaptcha(res.isNeed);
       setCaptchaUri(res.imageDataUri);
       if (res.checkFailed && res.errorMessage) {
@@ -565,6 +576,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
         { signal: syncAc.signal, job: syncJob }
       );
 
+      if (syncAc.signal.aborted) return;
       if (outcome.status === 'mfa_required') {
         wipeFormInputs(false);
         setMfaChallenge(outcome.mfa);
@@ -628,7 +640,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
   }, [mfaCooldown]);
 
   const handleSendMfaCode = async () => {
-    if (!mfaChallenge || mfaCooldown > 0) return;
+    if (!mfaChallenge || sendingMfaCode || syncing || mfaCooldown > 0) return;
     const ac = createFreshAbortController();
     setSendingMfaCode(true);
     setErrorText(null);
@@ -639,7 +651,14 @@ export const EphemeralSyncModal: React.FC<Props> = ({
       setTimeout(() => mfaInputRef.current?.focus(), 120);
     } catch (err) {
       if (!(err instanceof Error && err.name === 'AbortError')) {
-        setErrorText(`发送验证码失败：${err instanceof Error ? err.message : String(err)}`);
+        const message = err instanceof Error ? err.message : String(err);
+        if (isAccountLockedMessage(message)) {
+          setMfaChallenge(null);
+          setSession(null);
+          const { jwBaseUrl, authOrigin, isWebVpn } = mfaChallenge.session;
+          void logoutEphemeralSession(jwBaseUrl, authOrigin, isWebVpn).catch(() => {});
+        }
+        setErrorText(`发送验证码失败：${message}`);
       }
     } finally {
       setSendingMfaCode(false);
@@ -670,6 +689,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
         (step) => setStatusLog((prev) => [...prev, step]),
         { signal: ac.signal, job: syncJob }
       );
+      if (ac.signal.aborted) return;
       if (outcome.status === 'mfa_required') {
         setWfwSubAuth(null);
         setMfaChallenge(outcome.mfa);
@@ -698,7 +718,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
       setErrorText(msg);
       const isRetryableCodeErr =
         msg.includes('验证码') || msg.includes('动态码') || msg.includes('已过期');
-      if (!isRetryableCodeErr) {
+      if (!isRetryableCodeErr || isAccountLockedMessage(msg)) {
         // Session was already logged out in finally; clear stale MFA challenge cleanly
         setMfaChallenge(null);
         setSession(null);
@@ -764,6 +784,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
         (step) => setStatusLog((prev) => [...prev, step]),
         { signal: ac.signal, job: syncJob }
       );
+      if (ac.signal.aborted) return;
       if (outcome.status === 'mfa_required') {
         setWfwSubAuth(null);
         setMfaChallenge(outcome.mfa);
@@ -846,6 +867,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
       if (data.type === 'SYNC_COMPLETE') {
         if (webViewCompletingRef.current) return;
         webViewCompletingRef.current = true;
+        const generation = webViewGeneration.current;
         setWebViewStatus('数据提取完成，正在校验注销并清理容器缓存与 Cookie...');
 
         void (async () => {
@@ -880,6 +902,8 @@ export const EphemeralSyncModal: React.FC<Props> = ({
               : derived.label;
 
             const isAuxJob = syncJob && syncJob.kind !== 'full_sync';
+            const examQueryFailed = !isAuxJob && (data.examRaw == null ||
+              (parsedExams.length === 0 && Boolean((data.examRaw as { items?: unknown[] }).items?.length)));
             const graduationAudit = !isAuxJob
               ? (data.curriculumRaw ? parseZfGraduationAuditResponse(data.curriculumRaw, nowIso) : null) ??
                 buildLocalEstimatedGraduationAudit(parsedGrades, nowIso)
@@ -932,8 +956,9 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             // Await WebView storage + native cookie flush BEFORE unmounting modal
             wipeFormInputs(false);
             const cleanupRes = await cleanupWebViewStorage();
+            if (generation !== webViewGeneration.current) return;
             const storageCleaned =
-              Boolean(data.storageCleaned) && cleanupRes.webViewStorageCleared;
+              data.storageCleaned === true && cleanupRes.webViewStorageCleared;
             const cookiesFlushed = cleanupRes.cookiesFlushed;
             // WebView mode never receives user credentials in React JS state; verify form fields are clean
             const credentialsPurged =
@@ -946,11 +971,14 @@ export const EphemeralSyncModal: React.FC<Props> = ({
               failedEndpoints: ['未收到注销回执'],
             };
             const sessionLoggedOut =
-              logoutDetails.casLoggedOut &&
-              logoutDetails.succeeded > 0 &&
+              logoutDetails.casLoggedOut === true &&
+              Number.isInteger(logoutDetails.attempted) && logoutDetails.attempted > 0 &&
+              logoutDetails.succeeded === logoutDetails.attempted &&
+              Array.isArray(logoutDetails.failedEndpoints) &&
               logoutDetails.failedEndpoints.length === 0;
 
             const warnings = [...parsedSchedule.warnings];
+            if (examQueryFailed) warnings.push('考试安排未能核实，保留该学期已有考试。');
             if (!sessionLoggedOut) {
               warnings.push(
                 `无痕网页远端注销仅确认 ${logoutDetails.succeeded}/${logoutDetails.attempted} 项，建议核对官网退出状态`
@@ -966,6 +994,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             const result: SyncResult = {
               courses: parsedSchedule.courses,
               exams: parsedExams,
+              examQueryFailed,
               grades: parsedGrades,
               syncedPeriods: parsedPeriods.length >= 8 ? parsedPeriods : undefined,
               detectedCampus: parsedSchedule.campusName,
@@ -1005,6 +1034,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
             onSyncSuccess(result);
             onClose();
           } catch (err) {
+            if (generation !== webViewGeneration.current) return;
             webViewCompletingRef.current = false;
             setErrorText(
               `无痕网页结果解析失败：${err instanceof Error ? err.message : String(err)}`
@@ -1022,6 +1052,7 @@ export const EphemeralSyncModal: React.FC<Props> = ({
    * aborts active network calls, wipes inputs, and flushes ephemeral cookies.
    */
   const handleClose = () => {
+    webViewGeneration.current++;
     clearPendingWebViewRedirectTimer();
     abortActiveRequests();
     clearPendingMfaSecret();

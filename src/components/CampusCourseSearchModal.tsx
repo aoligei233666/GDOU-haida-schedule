@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { generateSecureHex } from '../services/cryptoAes';
 import { DAY_FULL_LABELS } from '../constants/gdouTimetable';
 import { isCourseSchedulable } from '../services/scheduleParser';
 import { AppColorPalette } from '../theme/colors';
@@ -99,7 +100,7 @@ export const CampusCourseSearchModal: React.FC<Props> = ({
     }
     const auditCourse: CourseItem = {
       ...candidate,
-      id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: `audit-${Date.now()}-${generateSecureHex(6)}`,
       isManual: true,
       isAudit: true,
       sourceLabel: '全校课表旁听（蹭课）',

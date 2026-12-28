@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from './auth/httpClient';
 export const GITHUB_RELEASES_PAGE_URL =
   'https://github.com/aoligei233666/GDOU-haida-schedule/releases/';
 export const GITHUB_LATEST_RELEASE_API_URL =
@@ -331,37 +332,24 @@ async function fetchGithubJson(
   url: string,
   currentVersion: string,
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
-): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS;
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const onExternalAbort = () => controller.abort();
-  options.signal?.addEventListener('abort', onExternalAbort, { once: true });
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  try {
-    return await fetch(url, {
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  return fetchWithTimeout(
+    url,
+    {
       method: 'GET',
       credentials: 'omit',
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': `haida-schedule-app/${currentVersion}`,
       },
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (timedOut) {
-      throw new Error('连接 GitHub 超时，可点击下方按钮直接打开 Releases 页面查看更新');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', onExternalAbort);
-  }
+    },
+    { signal: options.signal, timeoutMs: options.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS },
+    async (response) => ({
+      ok: response.ok,
+      status: response.status,
+      data: response.ok ? await response.json() : null,
+    })
+  );
 }
 
 /**
@@ -374,7 +362,7 @@ async function fallbackCheckViaAltStoreSource(
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<UpdateCheckResult | null> {
   const candidates = [IOS_ALTSTORE_SOURCE_URL, ...buildCampusMirrorDownloadUrls(IOS_ALTSTORE_SOURCE_URL)];
-  let resp: Response | null = null;
+  let resp: Awaited<ReturnType<typeof fetchGithubJson>> | null = null;
   for (const url of candidates) {
     if (options.signal?.aborted) {
       const abortErr = new Error('已取消检查更新');
@@ -399,7 +387,7 @@ async function fallbackCheckViaAltStoreSource(
   }
   if (!resp) return null;
   try {
-    const data = (await resp.json()) as {
+    const data = resp.data as {
       apps?: Array<{
         version?: string;
         versionDate?: string;
@@ -470,7 +458,7 @@ export async function checkForAppUpdate(
 ): Promise<UpdateCheckResult> {
   let release: GitHubReleasePayload | null = null;
 
-  let latestResp: Response | null = null;
+  let latestResp: Awaited<ReturnType<typeof fetchGithubJson>>;
   try {
     latestResp = await fetchGithubJson(GITHUB_LATEST_RELEASE_API_URL, currentVersion, options);
   } catch (networkErr) {
@@ -486,11 +474,11 @@ export async function checkForAppUpdate(
   }
 
   if (latestResp.ok) {
-    release = (await latestResp.json()) as GitHubReleasePayload;
+    release = latestResp.data as GitHubReleasePayload;
   } else if (latestResp.status === 404) {
     const listResp = await fetchGithubJson(GITHUB_RELEASES_LIST_API_URL, currentVersion, options);
     if (listResp.ok) {
-      const list = (await listResp.json()) as GitHubReleasePayload[];
+      const list = listResp.data as GitHubReleasePayload[];
       const firstValid = Array.isArray(list) ? list.find((r) => r && !r.draft) : undefined;
       if (firstValid) {
         release = firstValid;
